@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
@@ -14,8 +15,17 @@ import android.os.*
 import android.util.Size
 import android.view.*
 import android.widget.*
+import dev.colorcode.core.Decoded
+import dev.colorcode.core.FrameReader
+import dev.colorcode.core.PreviewFrame
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
-/** Camera2 acquisition only. Captured pixels go through the same custom decoder as imported images. */
+/**
+ * Camera2 acquisition. Preview frames are read as they arrive and the first verified code ends the screen.
+ * Captured photos go back to the reader, which decodes them like imported images.
+ */
 class CameraActivity : Activity() {
     private lateinit var texture: TextureView
     private lateinit var message: TextView
@@ -26,6 +36,11 @@ class CameraActivity : Activity() {
     private var session: CameraCaptureSession? = null
     private var images: ImageReader? = null
     private var previewSurface: Surface? = null
+    /** Preview frames for live reading. Null when the camera cannot add them, leaving photos only. */
+    private var frames: ImageReader? = null
+    private var framesSupported = true
+    private var decoder: ExecutorService? = null
+    private var scanner: LiveScanner<Decoded>? = null
     private var previewSize = Size(1280, 720)
     private var sensorOrientation = 90
     private var front = false
@@ -57,6 +72,7 @@ class CameraActivity : Activity() {
             setOnClickListener {
                 isEnabled = false
                 message.text = "Focusing and capturing…"
+                scanner?.hold()
                 handler?.post { takePhoto() }
             }
         }
@@ -77,14 +93,18 @@ class CameraActivity : Activity() {
         active = true
         thread = HandlerThread("ColorCodeCamera").apply { start() }
         handler = Handler(thread!!.looper)
+        startScanner()
         if (texture.isAvailable) openCamera()
     }
     override fun onPause() {
         active = false; generation++; capture.isEnabled = false
+        scanner?.close(); scanner = null
+        decoder?.shutdown(); decoder = null // A read in progress sees the closed scanner and stops.
         handler?.post {
             session?.close(); session = null
             device?.close(); device = null
             images?.close(); images = null
+            frames?.close(); frames = null
             previewSurface?.release(); previewSurface = null
             opening = false
             captures.pendingRequest?.let { captures.cancel(it) }
@@ -93,6 +113,22 @@ class CameraActivity : Activity() {
         thread?.join(1000)
         thread = null; handler = null
         super.onPause()
+    }
+
+    private fun startScanner() {
+        val executor = Executors.newSingleThreadExecutor().also { decoder = it }
+        val reader = FrameReader()
+        scanner = LiveScanner({ task -> try { executor.execute(task) } catch (_: RejectedExecutionException) {} },
+            { runOnUiThread(it) }, { frame, stopped -> reader.read(frame.toRaster(), stopped) }, ::finishWith,
+            { message.text = "Live reading stopped.\nHold still, then capture a photo instead." })
+    }
+
+    /** Main thread, and only while no photo is being taken. */
+    private fun finishWith(code: Decoded) {
+        if (!active || isFinishing) return
+        capture.isEnabled = false
+        setResult(RESULT_OK, Intent().putExtra(LIVE_RESULT, code))
+        finish()
     }
 
     private fun openCamera() {
@@ -122,10 +158,16 @@ class CameraActivity : Activity() {
             val photo = jpegSizes.filter { it.width.toLong() * it.height <= 5_000_000 }
                 .maxByOrNull { it.width.toLong() * it.height } ?: jpegSizes.minBy { it.width.toLong() * it.height }
             val previews = config.getOutputSizes(SurfaceTexture::class.java).toList()
-            previewSize = previews.filter { it.width <= 1920 && it.height <= 1080 }
-                .minByOrNull { kotlin.math.abs(it.width.toDouble() / it.height - photo.width.toDouble() / photo.height) + kotlin.math.abs(it.width - 1280) / 5000.0 }
-                ?: previews.minBy { it.width.toLong() * it.height }
+            val display = Point()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealSize(display)
+            fun choose(sizes: List<Size>) = streamSize(sizes.map { it.width to it.height }, photo.width.toDouble() / photo.height, display.x, display.y)
+                ?.let { Size(it.first, it.second) }
+            previewSize = choose(previews) ?: previews.minBy { it.width.toLong() * it.height }
             transformPreview()
+            frames?.close(); frames = null
+            if (framesSupported) choose(config.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty())
+                ?.let { frames = try { openFrames(it, cameraHandler, epoch) } catch (_: Exception) { null } }
             images = ImageReader.newInstance(photo.width, photo.height, ImageFormat.JPEG, 2).apply {
                 setOnImageAvailableListener({ source ->
                     while (true) {
@@ -161,6 +203,33 @@ class CameraActivity : Activity() {
         } catch (e: Exception) { opening = false; fail("Camera unavailable: ${e.message}") }
     }
 
+    private fun openFrames(size: Size, cameraHandler: Handler, epoch: Int) =
+        ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).apply {
+            val live = scanner
+            setOnImageAvailableListener({ source ->
+                // Always take and close the newest frame, even when unwanted, or the camera runs out of buffers.
+                val image = try { source.acquireLatestImage() } catch (_: IllegalStateException) { null }
+                image?.use {
+                    // Copied on this thread because it also closes the reader, which would free buffers still in use.
+                    if (active && generation == epoch) live?.offer { frame ->
+                        frame.copyFrom(image.width, image.height, image.planes.map { PreviewFrame.Plane(it.buffer, it.rowStride, it.pixelStride) })
+                    }
+                }
+            }, cameraHandler)
+        }
+
+    /** Try again with only the preview and photo streams if live frames were part of the failure. */
+    private fun previewFailed(text: String, camera: CameraDevice, cameraHandler: Handler, epoch: Int) {
+        if (!active || generation != epoch || device !== camera) return
+        val live = frames
+        if (live == null) { fail(text); return }
+        framesSupported = false
+        frames = null; live.close()
+        session = null
+        previewSurface?.release(); previewSurface = null
+        startPreview(camera, cameraHandler, epoch)
+    }
+
     @Suppress("DEPRECATION")
     private fun startPreview(camera: CameraDevice, cameraHandler: Handler, epoch: Int) {
         try {
@@ -168,22 +237,31 @@ class CameraActivity : Activity() {
             surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
             val surface = Surface(surfaceTexture); previewSurface = surface
             val jpegSurface = images?.surface ?: throw IllegalStateException("Capture stream unavailable")
-            camera.createCaptureSession(listOf(surface, jpegSurface), object : CameraCaptureSession.StateCallback() {
+            val frameSurface = frames?.surface
+            camera.createCaptureSession(listOfNotNull(surface, jpegSurface, frameSurface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(value: CameraCaptureSession) {
                     if (!active || generation != epoch || device !== camera) { value.close(); return }
                     session = value
                     try {
                         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(surface); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                            frameSurface?.let { addTarget(it) }
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                         }.build()
                         value.setRepeatingRequest(request, null, cameraHandler)
-                        runOnUiThread { if (active && generation == epoch) capture.isEnabled = true }
-                    } catch (e: Exception) { fail("Cannot start preview: ${e.message}") }
+                        runOnUiThread {
+                            if (active && generation == epoch) {
+                                capture.isEnabled = true
+                                if (frameSurface != null) message.text = "Point the camera at a code to read it.\nKeep all four corners visible. If nothing happens, hold still and capture a photo."
+                            }
+                        }
+                    } catch (e: Exception) { previewFailed("Cannot start preview: ${e.message}", camera, cameraHandler, epoch) }
                 }
-                override fun onConfigureFailed(value: CameraCaptureSession) { value.close(); fail("Camera does not support this stream combination.") }
+                override fun onConfigureFailed(value: CameraCaptureSession) {
+                    value.close(); previewFailed("Camera does not support this stream combination.", camera, cameraHandler, epoch)
+                }
             }, cameraHandler)
-        } catch (e: Exception) { fail("Preview failed: ${e.message}") }
+        } catch (e: Exception) { previewFailed("Preview failed: ${e.message}", camera, cameraHandler, epoch) }
     }
 
     private fun takePhoto() {
@@ -241,7 +319,7 @@ class CameraActivity : Activity() {
         try {
             val file = CameraFiles.create(filesDir, match.value)
             runOnUiThread {
-                if (active && generation == epoch) {
+                if (active && generation == epoch && !isFinishing) {
                     setResult(RESULT_OK, Intent().putExtra(CameraFiles.RESULT_NAME, file.name))
                     finish()
                 } else file.delete()
@@ -269,6 +347,15 @@ class CameraActivity : Activity() {
         texture.setTransform(matrix)
     }
     private fun fail(text: String, retry: Boolean = false) {
-        runOnUiThread { if (active) { message.text = text; capture.isEnabled = retry && device != null && session != null } }
+        runOnUiThread {
+            if (active) {
+                message.text = text; capture.isEnabled = retry && device != null && session != null
+                if (capture.isEnabled) scanner?.resume()
+            }
+        }
+    }
+    companion object {
+        /** A [Decoded] code read live, returned instead of a photo's [CameraFiles.RESULT_NAME]. */
+        const val LIVE_RESULT = "liveResult"
     }
 }

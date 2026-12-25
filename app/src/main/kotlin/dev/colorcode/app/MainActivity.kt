@@ -246,7 +246,7 @@ class MainActivity : Activity() {
 
     private fun buildReader() {
         reader.addView(label("Read a color code", 23, ink))
-        reader.addView(label("Import an image, or take a photo with the custom camera reader.", 15, muted))
+        reader.addView(label("Import an image, or point the camera at a code.", 15, muted))
         val buttons = row()
         buttons.addView(button("Open image") { openDocument("image/*", OPEN_IMAGE) }, weight())
         buttons.addView(button("Camera") {
@@ -312,6 +312,10 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK) return
         if (requestCode == CAMERA) {
             showPage(1)
+            @Suppress("DEPRECATION") // The typed replacement needs API 33.
+            val live = data?.getSerializableExtra(CameraActivity.LIVE_RESULT) as? Decoded
+            // A live read has no photo of its own, so an earlier photo that failed can still be retried.
+            if (live != null) { showDecoded(live); return }
             val name = data?.getStringExtra(CameraFiles.RESULT_NAME) ?: return
             try { CameraFiles.resolve(filesDir, name) }
             catch (_: java.io.IOException) { status.text = "Camera returned an invalid capture."; return }

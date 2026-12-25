@@ -15,6 +15,8 @@ mapfile -t tests < <(find app/src/test/kotlin -name '*.kt' ! -name 'ReleaseUpdat
     -no-stdlib -no-reflect -jvm-target 17 -classpath "$stdlib:$junit:$hamcrest" \
     -d app/build/host-tests/tests.jar \
     core/src/main/kotlin/dev/colorcode/core/*.kt \
+    app/src/main/kotlin/dev/colorcode/app/LiveScanner.kt \
+    app/src/main/kotlin/dev/colorcode/app/StreamSizes.kt \
     app/src/main/kotlin/dev/colorcode/app/LastCodeStore.kt \
     app/src/main/kotlin/dev/colorcode/app/SharedPngStore.kt \
     app/src/main/kotlin/dev/colorcode/app/RetainedWork.kt \
@@ -23,5 +25,6 @@ mapfile -t tests < <(find app/src/test/kotlin -name '*.kt' ! -name 'ReleaseUpdat
     app/src/main/kotlin/dev/colorcode/app/CaptureMatcher.kt "${tests[@]}"
 "$JAVA_HOME/bin/java" -cp "app/build/host-tests/tests.jar:$stdlib:$junit:$hamcrest" \
     org.junit.runner.JUnitCore dev.colorcode.app.SharedPngStoreTest \
+    dev.colorcode.app.LiveScannerTest dev.colorcode.app.StreamSizesTest \
     dev.colorcode.app.RetainedWorkTest dev.colorcode.app.CaptureMatcherTest dev.colorcode.app.CameraFilesTest \
     dev.colorcode.app.LastCodeStoreTest dev.colorcode.app.ImageLoadingTest
