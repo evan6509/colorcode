@@ -286,8 +286,10 @@ class MainActivity : Activity() {
             OPEN_IMAGE -> {
                 clearDecoded()
                 background("Reading image…", {
-                    val bytes = resolver.openInputStream(uri)?.use { readLimited(it, 24 * 1024 * 1024) } ?: throw CodeException("Cannot open image")
-                    readImage(bytes)
+                    readImage {
+                        resolver.openInputStream(uri)?.use { readLimited(it, 24 * 1024 * 1024) }
+                            ?: throw CodeException("Cannot open image")
+                    }
                 }) { showDecoded(it) }
             }
             SAVE_PNG -> {
@@ -316,7 +318,7 @@ class MainActivity : Activity() {
         clearDecoded()
         background("Reading camera capture…", {
             val capture = CameraFiles.resolve(directory, name)
-            readImage(capture.inputStream().use { readLimited(it, 24 * 1024 * 1024) })
+            readImage { capture.inputStream().use { readLimited(it, 24 * 1024 * 1024) } }
         }) {
             showDecoded(it)
             // Delete only after successful delivery. Detached/failed work retains retry input.
@@ -423,22 +425,22 @@ private fun makeBitmap(bytes: ByteArray, grid: Int): Bitmap {
     return Bitmap.createBitmap(raster.pixels, raster.width, raster.height, Bitmap.Config.ARGB_8888)
 }
 
-private fun readImage(data: ByteArray): Decoded {
+private fun readImage(input: () -> ByteArray): Decoded = loadImage(decode = {
+    val data = input()
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 200_000_000)
         throw CodeException("Unsupported image or excessive image dimensions")
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
-    val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply {
+    BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply {
         inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
     }) ?: throw CodeException("Cannot open image")
-    try {
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        return ColorCode.decode(Raster(bitmap.width, bitmap.height, pixels))
-    } finally { bitmap.recycle() }
-}
+}, recycle = { it.recycle() }, read = { bitmap ->
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    ColorCode.decode(Raster(bitmap.width, bitmap.height, pixels))
+})
 
 internal fun readLimited(input: InputStream, maximum: Int): ByteArray {
     val output = ByteArrayOutputStream()

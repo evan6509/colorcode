@@ -18,9 +18,10 @@ mapfile -t tests < <(find app/src/test/kotlin -name '*.kt' ! -name 'ReleaseUpdat
     app/src/main/kotlin/dev/colorcode/app/LastCodeStore.kt \
     app/src/main/kotlin/dev/colorcode/app/SharedPngStore.kt \
     app/src/main/kotlin/dev/colorcode/app/RetainedWork.kt \
+    app/src/main/kotlin/dev/colorcode/app/ImageLoading.kt \
     app/src/main/kotlin/dev/colorcode/app/CameraFiles.kt \
     app/src/main/kotlin/dev/colorcode/app/CaptureMatcher.kt "${tests[@]}"
 "$JAVA_HOME/bin/java" -cp "app/build/host-tests/tests.jar:$stdlib:$junit:$hamcrest" \
     org.junit.runner.JUnitCore dev.colorcode.app.SharedPngStoreTest \
     dev.colorcode.app.RetainedWorkTest dev.colorcode.app.CaptureMatcherTest dev.colorcode.app.CameraFilesTest \
-    dev.colorcode.app.LastCodeStoreTest
+    dev.colorcode.app.LastCodeStoreTest dev.colorcode.app.ImageLoadingTest
