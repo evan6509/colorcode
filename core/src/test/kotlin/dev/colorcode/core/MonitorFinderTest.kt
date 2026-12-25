@@ -5,7 +5,7 @@ import org.junit.Test
 
 /** Procedural monitor banding; no camera pixels, coordinates, or private fixtures. */
 class MonitorFinderTest {
-    private val versions = 1..2
+    private val versions = 1..3
 
     @Test fun fragmentedFinderRunsRecoverEveryFormat() {
         for (version in versions) for (grid in ColorCode.grids) for (scale in listOf(8, 12)) {
@@ -100,7 +100,7 @@ class MonitorFinderTest {
             assertTrue("Fixture must require filtered finder detection",
                 ImageReader.locate(filteredFixture).size < 4)
             assertArrayEquals(TestImages.payload(599), ColorCode.decode(filteredFixture).bytes)
-            for ((format, appearance, stale) in listOf(Triple(version, 1, true), Triple(99, 1, false),
+            for ((format, appearance, stale) in listOf(Triple(version, ColorCode.appearance(version), true), Triple(99, 1, false),
                 Triple(versions.first { it != version }, 1, false), Triple(version, 99, false))) {
                 val symbol = TestImages.frame(version, format, appearance, stale)
                 val expected = when {

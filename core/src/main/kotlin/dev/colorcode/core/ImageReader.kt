@@ -9,7 +9,7 @@ internal object ImageReader {
 
     private const val FALLBACK_BUDGET = 17L * 1024 * 1024
     // Layouts never change once built, and failed searches revisit them thousands of times.
-    private val layouts by lazy { (1..2).associateWith { v -> ColorCode.grids.associateWith { Layout(it, v) } } }
+    private val layouts by lazy { (1..3).associateWith { v -> ColorCode.grids.associateWith { Layout(it, v) } } }
 
     // Includes all primitive array payloads, plus conservative array-header allowance.
     internal fun finderScratchBytes(width: Int, height: Int, radius: Int): Long {
@@ -37,7 +37,7 @@ internal object ImageReader {
         var lastError: CodeException? = null
         var interpolate = false
         fun attempt(grid: Int, map: (Double, Double) -> Point): Decoded? {
-            for (version in 1..2) {
+            for (version in 1..3) {
                 try { return sample(image, grid, version, map, interpolate) } catch (e: CodeException) { lastError = e }
             }
             return null
@@ -95,9 +95,9 @@ internal object ImageReader {
 
     internal fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point, interpolate: Boolean): Decoded {
         val layout = layouts.getValue(formatVersion).getValue(grid)
-        fun color(x: Double, y: Double): Int {
+        fun color(x: Double, y: Double, dataTile: Boolean = false): Int {
             var r = 0; var g = 0; var b = 0
-            for ((dx, dy) in offsets) {
+            for ((dx, dy) in if (dataTile) tileOffsets else offsets) {
                 val p = map(x + dx, y + dy)
                 if (!p.x.isFinite() || !p.y.isFinite() || p.x < 0 || p.y < 0 || p.x >= image.width || p.y >= image.height)
                     throw CodeException("Symbol extends outside image")
@@ -107,6 +107,18 @@ internal object ImageReader {
             }
             return (0xff shl 24) or ((r / 5) shl 16) or ((g / 5) shl 8) or (b / 5)
         }
+        // Black and white tolerate a color cast here, relative to this symbol's own finder.
+        val sevenColor = formatVersion == ColorCode.SEVEN_COLOR_VERSION
+        if (sevenColor) {
+            val black = color(3.5, 3.5); val white = color(1.5, 1.5)
+            for (row in 0..2) for (bit in 0..31) {
+                val p = color(9.5 + bit, 1.5 + row)
+                val luma = ((p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)) / 10
+                val valid = if (Layout.BOOTSTRAP ushr (31 - bit) and 1 == 1) luma <= 100 && chromaDistance(p, black) <= 2500
+                    else luma >= 155 && chromaDistance(p, white) <= 2500
+                if (!valid) throw CodeException("No seven-color version marker")
+            }
+        }
         // Every black/white structural module is checked. RS protects data, not the finders.
         for (pos in layout.fixed.indices) if (layout.fixed[pos] in 4..5) {
             val p = color(pos % grid + 0.5, pos / grid + 0.5)
@@ -115,7 +127,7 @@ internal object ImageReader {
                 throw CodeException("Finder, separator or timing pattern damaged")
         }
         val calibration = IntArray(layout.dataColors.size) { c -> color(11.0 + 4 * c, grid - 2.0) }
-        for (p in calibration) {
+        for ((i, p) in calibration.withIndex()) if (layout.dataColors[i] !in 4..5) {
             val components = intArrayOf(p shr 16 and 255, p shr 8 and 255, p and 255)
             if (components.max() - components.min() < 35) throw CodeException("Color information missing")
         }
@@ -125,20 +137,69 @@ internal object ImageReader {
         for (i in calibration.indices) if (colorDistance(calibration[i], palette[layout.dataColors[i]]) > 15000)
             throw CodeException("Unsupported color appearance or excessive color cast")
         val cells = IntArray(grid * grid)
+        val samples = if (sevenColor) IntArray(grid * grid) else null
         for (pos in layout.positions) {
-            val p = color(pos % grid + 0.5, pos / grid + 0.5)
+            val p = color(pos % grid + 0.5, pos / grid + 0.5, dataTile = sevenColor)
+            samples?.set(pos, p)
             cells[pos] = layout.dataColors[calibration.indices.minBy { colorDistance(p, calibration[it]) }]
         }
+        if (samples == null) return ColorCode.decodeCells(grid, cells, formatVersion)
+        try { return ColorCode.decodeCells(grid, cells, formatVersion) } catch (_: CodeException) { }
+        // Fine tiles can lose brightness and chroma relative to the solid swatches in a
+        // photograph. Try one bounded chroma model, subject to the same frame checks.
+        val classifier = TileClassifier(calibration)
+        for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
         return ColorCode.decodeCells(grid, cells, formatVersion)
     }
 
     private val offsets = arrayOf(0.0 to 0.0, -0.16 to 0.0, 0.16 to 0.0, 0.0 to -0.16, 0.0 to 0.16)
+    // Stay inside the seven-color tile's neutral border, including its blurred edge.
+    private val tileOffsets = arrayOf(0.0 to 0.0, -0.10 to 0.0, 0.10 to 0.0, 0.0 to -0.10, 0.0 to 0.10)
     private fun colorDistance(a: Int, b: Int): Int {
         val r = (a shr 16 and 255) - (b shr 16 and 255)
         val g = (a shr 8 and 255) - (b shr 8 and 255)
         val bl = (a and 255) - (b and 255)
         return r * r + g * g + bl * bl
     }
+    /** Color difference ignoring a common brightness offset. */
+    private fun chromaDistance(a: Int, b: Int): Double {
+        val delta = DoubleArray(3) { i -> ((a ushr (16 - i * 8) and 255) - (b ushr (16 - i * 8) and 255)).toDouble() }
+        val mean = delta.average()
+        return delta.sumOf { (it - mean) * (it - mean) }
+    }
+
+    private class TileClassifier(private val calibration: IntArray) {
+        private val black = channels(calibration[4])
+        private val white = channels(calibration[5])
+        private val blackMean = black.average()
+        private val whiteMean = white.average()
+        private val vectors = Array(calibration.size) { chroma(calibration[it]) }
+
+        private fun channels(p: Int) = DoubleArray(3) { (p ushr (16 - it * 8) and 255).toDouble() }
+        private fun chroma(p: Int): DoubleArray {
+            val values = channels(p)
+            val t = ((values.average() - blackMean) / (whiteMean - blackMean)).coerceIn(0.0, 1.0)
+            val centered = DoubleArray(3) { values[it] - (black[it] + t * (white[it] - black[it])) }
+            val mean = centered.average()
+            return DoubleArray(3) { centered[it] - mean }
+        }
+
+        fun nearest(p: Int): Int {
+            val observed = chroma(p)
+            var best = if (colorDistance(p, calibration[4]) < colorDistance(p, calibration[5])) 4 else 5
+            var score = observed.sumOf { it * it }
+            for (id in calibration.indices) if (id !in 4..5) {
+                val reference = vectors[id]
+                val norm = reference.sumOf { it * it }
+                if (norm < 1.0) continue
+                val gain = (observed.indices.sumOf { observed[it] * reference[it] } / norm).coerceIn(0.35, 1.5)
+                val error = observed.indices.sumOf { val d = observed[it] - gain * reference[it]; d * d }
+                if (error < score) { score = error; best = id }
+            }
+            return best
+        }
+    }
+
     private fun black(pixel: Int): Boolean =
         ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) < 1000
 
