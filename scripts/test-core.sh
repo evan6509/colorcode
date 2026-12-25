@@ -27,7 +27,8 @@ printf '%s\n' "$test_cp" > core/build/offline/classpath.txt
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" org.junit.runner.JUnitCore \
   dev.colorcode.core.CodecTest dev.colorcode.core.ProtocolTest \
   dev.colorcode.core.ImageReaderTest dev.colorcode.core.CapacityTest dev.colorcode.core.FiveColorTest dev.colorcode.core.MonitorFinderTest \
-  dev.colorcode.core.SevenColorTest dev.colorcode.core.SevenColorOpticsTest dev.colorcode.core.FormatCompatibilityTest dev.colorcode.core.LightingTest
+  dev.colorcode.core.SevenColorTest dev.colorcode.core.SevenColorOpticsTest dev.colorcode.core.FormatCompatibilityTest dev.colorcode.core.LightingTest \
+  dev.colorcode.core.PreviewFrameTest dev.colorcode.core.FrameReaderTest
 # Separate JVMs: no in-memory encoder object can help the decoder.
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt encode core/build/offline/fresh.png
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt decode core/build/offline/fresh.png

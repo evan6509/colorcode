@@ -3,12 +3,16 @@ package dev.colorcode.core
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
 import javax.imageio.stream.MemoryCacheImageInputStream
 import javax.imageio.stream.MemoryCacheImageOutputStream
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Synthetic fixtures shared by the reader suites. No camera or user images. */
 internal object TestImages {
@@ -53,6 +57,48 @@ internal object TestImages {
                 return raster(reader.read(0, parameters))
             }
         } finally { reader.dispose() }
+    }
+
+    /** Full-range BT.601 (JFIF) luma and chroma, the layout Android cameras use for YUV_420_888. */
+    fun yuv(pixel: Int): Triple<Int, Int, Int> {
+        val r = pixel ushr 16 and 255; val g = pixel ushr 8 and 255; val b = pixel and 255
+        fun c(value: Double) = value.roundToInt().coerceIn(0, 255)
+        return Triple(c(0.299 * r + 0.587 * g + 0.114 * b), c(128 - 0.168736 * r - 0.331264 * g + 0.5 * b),
+            c(128 + 0.5 * r - 0.418688 * g - 0.081312 * b))
+    }
+
+    /** [image] as a camera would deliver it: padded rows, interleaved chroma averaged over each 2 × 2 block. */
+    fun preview(image: Raster, into: PreviewFrame = PreviewFrame()): PreviewFrame {
+        val cw = (image.width + 1) / 2; val ch = (image.height + 1) / 2
+        val yRow = image.width + 16; val cRow = cw * 2 + 16
+        val y = ByteBuffer.allocateDirect(yRow * image.height)
+        val u = ByteBuffer.allocateDirect(cRow * ch); val v = ByteBuffer.allocateDirect(cRow * ch)
+        for (i in image.pixels.indices) y.put(i / image.width * yRow + i % image.width, yuv(image.pixels[i]).first.toByte())
+        for (cy in 0 until ch) for (cx in 0 until cw) {
+            val block = listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).map { (dx, dy) ->
+                yuv(image.pixels[minOf(cy * 2 + dy, image.height - 1) * image.width + minOf(cx * 2 + dx, image.width - 1)])
+            }
+            u.put(cy * cRow + cx * 2, block.map { it.second }.average().roundToInt().toByte())
+            v.put(cy * cRow + cx * 2, block.map { it.third }.average().roundToInt().toByte())
+        }
+        check(into.copyFrom(image.width, image.height, listOf(PreviewFrame.Plane(y, yRow, 1), PreviewFrame.Plane(u, cRow, 2), PreviewFrame.Plane(v, cRow, 2))))
+        return into
+    }
+
+    /** [symbol] at [pitch] pixels per module, turned by [degrees] in the middle of a plain frame, area-sampled as a sensor would. */
+    fun scene(symbol: Symbol, width: Int, height: Int, pitch: Double, degrees: Double): Raster {
+        val source = SquareRenderer.render(symbol)
+        val scale = pitch / 8; val c = cos(Math.toRadians(degrees)); val s = sin(Math.toRadians(degrees))
+        return Raster(width, height, IntArray(width * height) { i ->
+            val sum = IntArray(3)
+            for (sub in 0..8) {
+                val dx = i % width + (sub % 3 + 0.5) / 3 - width / 2.0; val dy = i / width + (sub / 3 + 0.5) / 3 - height / 2.0
+                val x = ((c * dx + s * dy) / scale + source.width / 2.0).toInt(); val y = ((c * dy - s * dx) / scale + source.height / 2.0).toInt()
+                val p = if (x in 0 until source.width && y in 0 until source.height) source.pixels[y * source.width + x] else 0xffd8d8d0.toInt()
+                for (k in 0..2) sum[k] += p ushr (16 - 8 * k) and 255
+            }
+            (255 shl 24) or (sum[0] / 9 shl 16) or (sum[1] / 9 shl 8) or sum[2] / 9
+        })
     }
 
     /** A 57-grid symbol of [version] whose header may lie. All RS parity is valid, so correction cannot hide a missing check. */
