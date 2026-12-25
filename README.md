@@ -44,7 +44,8 @@ The fallback uses cached Kotlin compiler, JUnit, and Hamcrest files. `KOTLIN_LIB
 
 ## Using the app
 
-- **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and create a code. Save PNG for a permanent copy.
+- **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and tap **Create code** to open Preview.
+- **Preview:** View the last code without scrolling through the editor. Tap **Save PNG** for a permanent copy or **Share PNG** to send it. Keep the white border and original colors intact.
 - **Read:** Import an image, or open the camera and point it at a code. If it is not read, hold still and tap **Capture & read**, which waits up to three seconds for focus and exposure to settle. A failed photo offers **Retry last photo** until you take another photo or start the app fresh.
 - **Share:** Each share creates a separate private PNG. Links expire after seven days; a later share removes expired files and revokes their grants.
 - **Updates:** Release builds check GitHub on launch and offer a manual check. Download and installation require user action; Android may ask for installation permission.

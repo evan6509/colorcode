@@ -80,9 +80,11 @@ class MainActivity : Activity() {
             RetainedWork<MainActivity>({ executor.execute(it) }, { main.post(it) }, { message -> setWorkStatus(message) }, { executor.shutdown() })
         }
         val root = column().apply { isFocusableInTouchMode = true }
+        val header = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                header.visibility = if (insets.isVisible(WindowInsets.Type.ime())) View.GONE else View.VISIBLE
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             } else {
                 @Suppress("DEPRECATION")
@@ -93,7 +95,6 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(root)
-        val header = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
         header.addView(ImageView(this).apply { setImageResource(applicationInfo.icon) }, dp(32), dp(32))
         header.addView(label(applicationInfo.loadLabel(packageManager).toString(), 22, ink).apply {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -112,9 +113,17 @@ class MainActivity : Activity() {
             navigation.addView(tab, weight())
         }
         root.addView(navigation)
-        status = label("", 14, muted).apply {
+        status = object : TextView(this) {
+            override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) {
+                super.onTextChanged(value, start, before, count)
+                visibility = if (value.isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+        }.apply {
+            visibility = View.GONE
+            textSize = 14f
+            setTextColor(muted)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setPadding(0, 0, 0, 0)
+            setPadding(0, dp(4), 0, dp(4))
         }
         root.addView(status)
         maker = card()
@@ -133,7 +142,8 @@ class MainActivity : Activity() {
         fileBytes = state?.getByteArray("file"); fileName = state?.getString("name") ?: fileName
         colors.setSelection(state?.getInt("colors") ?: 0)
         updateSizes(state?.getInt("size") ?: 0)
-        state?.getByteArray("decoded")?.let { 
+        showPage(state?.getInt("page") ?: MAKE)
+        state?.getByteArray("decoded")?.let {
             showDecoded(Decoded(it, state.getInt("corrected"), state.getInt("decodedFormat", ColorCode.FORMAT_VERSION)))
         }
         madeBytes = state?.getByteArray("made")
@@ -167,7 +177,6 @@ class MainActivity : Activity() {
                 else bitmap.recycle()
             }
         }
-        showPage(state?.getInt("page") ?: MAKE)
     }
 
     private fun checkForUpdates(manual: Boolean) {
@@ -201,12 +210,12 @@ class MainActivity : Activity() {
 
     private fun buildMaker() {
         val inputs = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-        source = label("Text", 17, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        source = label("Text", 17, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         inputs.addView(source, weight())
         inputs.addView(button("Choose file") { openDocument("*/*", OPEN_BINARY) })
         useText = button("Use text") { fileBytes = null; updateSource() }
-        inputs.addView(useText)
         maker.addView(inputs)
+        maker.addView(useText)
         text = EditText(this).apply {
             hint = "Text to encode"; minLines = 3; maxLines = 5
             gravity = android.view.Gravity.TOP
@@ -342,7 +351,7 @@ class MainActivity : Activity() {
         pngBitmap?.recycle(); pngBitmap = bitmap; madeBytes = bytes; madeGrid = grid; madeFormat = format
         preview.setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
         savePng.isEnabled = true; sharePng.isEnabled = true
-        details.text = "${bytes.size} bytes • $grid × $grid • ${colorCount(format)} colors"
+        details.text = "Last code • ${bytes.size} bytes • $grid × $grid • ${colorCount(format)} colors"
         if (announce) {
             showPage(PREVIEW)
             status.text = ""
@@ -363,8 +372,8 @@ class MainActivity : Activity() {
         if (page == READ) {
             saveData.visibility = View.VISIBLE
             scroll.scrollTo(0, 0)
+            status.text = "Decoded successfully. Checksum verified."
         }
-        status.text = "Decoded successfully. Checksum verified."
     }
 
     @Deprecated("Framework activity results retained for a dependency-free offline build")
