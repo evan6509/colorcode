@@ -13,13 +13,14 @@ class LastCodeStoreTest {
     private fun file() = File(temporary.root, "last-code")
 
     @Test fun freshStoreRestoresExactPayloadAndGridForPreview() {
-        for (grid in ColorCode.grids) {
-            val bytes = ByteArray(ColorCode.capacity(grid)) { it.toByte() }
-            LastCodeStore(file()).save(bytes, grid)
+        for (format in 1..3) for (grid in ColorCode.grids) {
+            val bytes = ByteArray(ColorCode.capacity(grid, format)) { it.toByte() }
+            LastCodeStore(file()).save(bytes, grid, format)
             val code = LastCodeStore(file()).load()!!
             assertEquals(grid, code.grid)
+            assertEquals(format, code.format)
             assertArrayEquals(bytes, code.bytes)
-            val preview = SquareRenderer.render(ColorCode.encode(code.bytes, code.grid), 8)
+            val preview = SquareRenderer.render(ColorCode.encode(code.bytes, code.grid, code.format), 8)
             assertArrayEquals(bytes, ColorCode.decode(preview).bytes)
         }
     }
@@ -42,15 +43,26 @@ class LastCodeStoreTest {
             file().writeBytes(valid.copyOf(length))
             assertNull(LastCodeStore(file()).load())
         }
-        val corrupt = valid.copyOf().apply { this[12] = (this[12].toInt() xor 1).toByte() }
+        val corrupt = valid.copyOf().apply { this[16] = (this[16].toInt() xor 1).toByte() }
         file().writeBytes(corrupt)
         assertNull(LastCodeStore(file()).load())
         file().writeBytes(valid + 0)
         assertNull(LastCodeStore(file()).load())
-        for (offset in listOf(0, 4, 8)) {
+        for (offset in listOf(0, 4, 8, 12)) {
             file().writeBytes(valid.copyOf().apply { this[offset] = -1 })
             assertNull(LastCodeStore(file()).load())
         }
+    }
+
+    @Test fun fileWrittenBeforeFormatsWereStoredLoadsAsFourColors() {
+        // Exact bytes of the earlier layout: "CCL1", grid, length, payload, CRC-32.
+        val bytes = "old".toByteArray()
+        val crc = java.util.zip.CRC32().apply { update(bytes) }.value
+        file().writeBytes(java.nio.ByteBuffer.allocate(23).putInt(0x43434C31).putInt(89).putInt(3).put(bytes).putLong(crc).array())
+        val code = LastCodeStore(file()).load()!!
+        assertArrayEquals(bytes, code.bytes)
+        assertEquals(89, code.grid)
+        assertEquals(ColorCode.FORMAT_VERSION, code.format)
     }
 
     @Test fun failedEncodeCannotReplacePreviousCode() {
