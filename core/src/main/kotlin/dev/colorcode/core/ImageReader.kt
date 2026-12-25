@@ -4,17 +4,41 @@ import kotlin.math.*
 
 /** Bounded, dependency-free finder detector and projective sampler, shared by Android and JVM. */
 internal object ImageReader {
-    private data class Point(val x: Double, val y: Double)
-    private data class Finder(var x: Double, var y: Double, var unit: Double, var hits: Int)
+    internal data class Point(val x: Double, val y: Double)
+    internal data class Finder(var x: Double, var y: Double, var unit: Double, var hits: Int)
 
-    fun decode(image: Raster): Decoded {
+    private const val FALLBACK_BUDGET = 17L * 1024 * 1024
+    // Layouts never change once built, and failed searches revisit them thousands of times.
+    private val layouts by lazy { (1..2).associateWith { v -> ColorCode.grids.associateWith { Layout(it, v) } } }
+
+    // Includes all primitive array payloads, plus conservative array-header allowance.
+    internal fun finderScratchBytes(width: Int, height: Int, radius: Int): Long {
+        require(width in 1..4096 && height in 1..4096 && radius in 1..2)
+        return width.toLong() * height + width.toLong() * (2 * radius + 2) * 4 + 1024
+    }
+
+    fun decode(image: Raster): Decoded = decode(image, FALLBACK_BUDGET)
+
+    internal fun decode(image: Raster, fallbackBudget: Long): Decoded = memoryGuard {
+        decodeBounded(image, fallbackBudget)
+    }
+
+    internal fun <T> memoryGuard(block: () -> T): T = try {
+        block()
+    } catch (_: OutOfMemoryError) {
+        // An allocation can still fail under process pressure despite the fixed budget.
+        throw CodeException("Insufficient memory to decode image")
+    }
+
+    private fun decodeBounded(image: Raster, fallbackBudget: Long): Decoded {
         if (image.width !in 1..4096 || image.height !in 1..4096 ||
             image.width.toLong() * image.height != image.pixels.size.toLong())
             throw CodeException("Invalid raster bounds (maximum 4096 × 4096)")
         var lastError: CodeException? = null
+        var interpolate = false
         fun attempt(grid: Int, map: (Double, Double) -> Point): Decoded? {
             for (version in 1..2) {
-                try { return sample(image, grid, version, map) } catch (e: CodeException) { lastError = e }
+                try { return sample(image, grid, version, map, interpolate) } catch (e: CodeException) { lastError = e }
             }
             return null
         }
@@ -32,39 +56,52 @@ internal object ImageReader {
                 if (result != null) return result
             }
         }
-        val finders = locate(image).sortedByDescending { it.hits }.take(10)
-        // Four corner finders allow a true projective transform, not just an affine estimate.
-        for (a in 0 until finders.size - 3) for (b in a + 1 until finders.size - 2)
-            for (c in b + 1 until finders.size - 1) for (d in c + 1 until finders.size) {
-                val group = listOf(finders[a], finders[b], finders[c], finders[d])
-                val cx = group.sumOf { it.x } / 4; val cy = group.sumOf { it.y } / 4
-                val ordered = group.sortedBy { atan2(it.y - cy, it.x - cx) }.map { Point(it.x, it.y) }
-                if (!convex(ordered)) continue
-                for (grid in ColorCode.grids) {
-                    // Finder size gives a useful rejection before expensive sampling.
-                    val span = ordered.indices.sumOf { i -> distance(ordered[i], ordered[(i + 1) % 4]) } / 4
-                    val expectedUnit = span / (grid - 7)
-                    if (group.any { it.unit / expectedUnit !in 0.55..1.8 }) continue
-                    for (mirror in listOf(false, true)) for (turn in 0..3) {
-                        val points = List(4) { ordered[((if (mirror) -it else it) + turn + 8) % 4] }
-                        val h = homography(grid, points) ?: continue
-                        val result = attempt(grid) { x, y -> project(h, x, y) }
-                        if (result != null) return result
+        // Keep the original detector first. Screen raster/moire can fragment dark
+        // finder runs; two fixed filter sizes also use phase-aware sampling.
+        var fallbackLuminance: ByteArray? = null
+        for (pass in 0..2) {
+            interpolate = pass != 0
+            val radius = if (pass == 1) 2 else 1
+            if (interpolate && finderScratchBytes(image.width, image.height, radius) > fallbackBudget)
+                throw CodeException("Finder fallback resource limit exceeded")
+            val finders = (if (interpolate) {
+                val buffer = fallbackLuminance ?: ByteArray(image.pixels.size).also { fallbackLuminance = it }
+                locate(image, finderImage(image, radius, buffer))
+            } else locate(image))
+                .sortedByDescending { it.hits }.take(10)
+            // Four corner finders allow a true projective transform, not just an affine estimate.
+            for (a in 0 until finders.size - 3) for (b in a + 1 until finders.size - 2)
+                for (c in b + 1 until finders.size - 1) for (d in c + 1 until finders.size) {
+                    val group = listOf(finders[a], finders[b], finders[c], finders[d])
+                    val cx = group.sumOf { it.x } / 4; val cy = group.sumOf { it.y } / 4
+                    val ordered = group.sortedBy { atan2(it.y - cy, it.x - cx) }.map { Point(it.x, it.y) }
+                    if (!convex(ordered)) continue
+                    for (grid in ColorCode.grids) {
+                        // Finder size gives a useful rejection before expensive sampling.
+                        val span = ordered.indices.sumOf { i -> distance(ordered[i], ordered[(i + 1) % 4]) } / 4
+                        val expectedUnit = span / (grid - 7)
+                        if (group.any { it.unit / expectedUnit !in 0.55..1.8 }) continue
+                        for (mirror in listOf(false, true)) for (turn in 0..3) {
+                            val points = List(4) { ordered[((if (mirror) -it else it) + turn + 8) % 4] }
+                            val h = homography(grid, points) ?: continue
+                            val result = attempt(grid) { x, y -> project(h, x, y) }
+                            if (result != null) return result
+                        }
                     }
                 }
-            }
+        }
         throw CodeException("No valid ColorCode found. Keep all four markers visible, sharp and in color. ${lastError?.message ?: "No four-marker geometry."}")
     }
 
-    private fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point): Decoded {
-        val layout = Layout(grid, formatVersion)
+    internal fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point, interpolate: Boolean): Decoded {
+        val layout = layouts.getValue(formatVersion).getValue(grid)
         fun color(x: Double, y: Double): Int {
             var r = 0; var g = 0; var b = 0
             for ((dx, dy) in offsets) {
                 val p = map(x + dx, y + dy)
                 if (!p.x.isFinite() || !p.y.isFinite() || p.x < 0 || p.y < 0 || p.x >= image.width || p.y >= image.height)
                     throw CodeException("Symbol extends outside image")
-                val pixel = image.pixels[p.y.toInt() * image.width + p.x.toInt()]
+                val pixel = if (interpolate) bilinear(image, p) else image.pixels[p.y.toInt() * image.width + p.x.toInt()]
                 if (pixel ushr 24 < 240) throw CodeException("Transparent symbol pixels are unsupported")
                 r += pixel shr 16 and 255; g += pixel shr 8 and 255; b += pixel and 255
             }
@@ -105,7 +142,70 @@ internal object ImageReader {
     private fun black(pixel: Int): Boolean =
         ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) < 1000
 
-    private fun locate(image: Raster): List<Finder> {
+    // Pixel centers are at n + 0.5. Interpolate original RGB, never the
+    // filtered luminance: filtering would mix neighboring data colors.
+    private fun bilinear(image: Raster, p: Point): Int {
+        val sx = (p.x - 0.5).coerceIn(0.0, image.width - 1.0)
+        val sy = (p.y - 0.5).coerceIn(0.0, image.height - 1.0)
+        val x = sx.toInt(); val y = sy.toInt()
+        val nx = minOf(x + 1, image.width - 1); val ny = minOf(y + 1, image.height - 1)
+        val fx = sx - x; val fy = sy - y
+        // Preserve the nearest-path alpha contract for every nonzero contributor;
+        // averaging alpha can hide a fully transparent source pixel at a small weight.
+        fun opaque(xx: Int, yy: Int, weight: Double) {
+            if (weight > 0.0 && image.pixels[yy * image.width + xx] ushr 24 < 240)
+                throw CodeException("Transparent symbol pixels are unsupported")
+        }
+        opaque(x, y, (1 - fx) * (1 - fy)); opaque(nx, y, fx * (1 - fy))
+        opaque(x, ny, (1 - fx) * fy); opaque(nx, ny, fx * fy)
+        var result = 0xff000000.toInt()
+        for (shift in intArrayOf(16, 8, 0)) {
+            fun c(xx: Int, yy: Int) = (image.pixels[yy * image.width + xx] ushr shift and 255).toDouble()
+            val value = ((1 - fy) * ((1 - fx) * c(x, y) + fx * c(nx, y)) +
+                fy * ((1 - fx) * c(x, ny) + fx * c(nx, ny))).roundToInt()
+            result = result or (value shl shift)
+        }
+        return result
+    }
+
+    /** Exact separable box filter: one byte/pixel plus a bounded rolling row window. */
+    internal fun finderImage(image: Raster, radius: Int, pixels: ByteArray = ByteArray(image.pixels.size)): ByteArray {
+        val width = image.width; val height = image.height
+        val window = 2 * radius + 1
+        val horizontal = IntArray(width * window)
+        val sums = IntArray(width)
+        fun addRow(y: Int) {
+            val base = y % window * width
+            fun luma(x: Int): Int {
+                val p = image.pixels[y * width + x]
+                return ((p ushr 16 and 255) * 3 + (p ushr 8 and 255) * 6 + (p and 255)) / 10
+            }
+            var sum = (0..minOf(radius, width - 1)).sumOf { luma(it) }
+            for (x in 0 until width) {
+                horizontal[base + x] = sum
+                sums[x] += sum
+                if (x >= radius) sum -= luma(x - radius)
+                if (x + radius + 1 < width) sum += luma(x + radius + 1)
+            }
+        }
+        for (y in 0..minOf(radius, height - 1)) addRow(y)
+        for (y in 0 until height) {
+            val rows = minOf(height - 1, y + radius) - maxOf(0, y - radius) + 1
+            for (x in 0 until width) {
+                val columns = minOf(width - 1, x + radius) - maxOf(0, x - radius) + 1
+                pixels[y * width + x] = (sums[x] / (columns * rows)).toByte()
+            }
+            if (y >= radius) {
+                val base = (y - radius) % window * width
+                for (x in 0 until width) sums[x] -= horizontal[base + x]
+            }
+            if (y + radius + 1 < height) addRow(y + radius + 1)
+        }
+        return pixels
+    }
+
+    internal fun locate(image: Raster, luminance: ByteArray? = null): List<Finder> {
+        fun dark(index: Int) = if (luminance == null) black(image.pixels[index]) else (luminance[index].toInt() and 255) < 100
         val found = mutableListOf<Finder>()
         val step = maxOf(1, minOf(image.width, image.height) / 900)
         for (y in 0 until image.height step step) {
@@ -113,9 +213,9 @@ internal object ImageReader {
             val lengths = mutableListOf<Int>()
             val colors = mutableListOf<Boolean>()
             var start = 0
-            var state = black(image.pixels[y * image.width])
+            var state = dark(y * image.width)
             for (x in 1..image.width) {
-                val next = x < image.width && black(image.pixels[y * image.width + x])
+                val next = x < image.width && dark(y * image.width + x)
                 if (x == image.width || next != state) {
                     starts.add(start); lengths.add(x - start); colors.add(state)
                     start = x; state = next
@@ -127,7 +227,7 @@ internal object ImageReader {
                 if (!ratio(run)) continue
                 val unit = run.sum() / 7.0
                 val centerX = starts[i] + run[0] + run[1] + run[2] / 2.0
-                val vertical = vertical(image, centerX.toInt(), y, unit) ?: continue
+                val vertical = vertical(image, centerX.toInt(), y, unit, luminance) ?: continue
                 val centerY = vertical.first
                 val estimate = (unit + vertical.second) / 2
                 val existing = found.firstOrNull { hypot(it.x - centerX, it.y - centerY) < maxOf(it.unit, estimate) * 2 }
@@ -149,9 +249,10 @@ internal object ImageReader {
         if (unit < 1) return false
         return run.indices.all { abs(run[it] - unit * if (it == 2) 3 else 1) <= unit * if (it == 2) 1.1 else 0.65 }
     }
-    private fun vertical(im: Raster, x: Int, y: Int, unit: Double): Pair<Double, Double>? {
+    private fun vertical(im: Raster, x: Int, y: Int, unit: Double, luminance: ByteArray?): Pair<Double, Double>? {
         if (x !in 0 until im.width) return null
-        fun at(row: Int) = black(im.pixels[row * im.width + x])
+        fun at(row: Int) = if (luminance == null) black(im.pixels[row * im.width + x])
+            else (luminance[row * im.width + x].toInt() and 255) < 100
         if (!at(y)) return null
         val run = IntArray(5)
         var top = y
