@@ -21,6 +21,11 @@ internal object ImageReader {
         decodeBounded(image, fallbackBudget)
     }
 
+    /** One detector pass, plain and then relit. [scratch] holds at least one byte per pixel unless [pass] is 0. */
+    internal fun decodeFrame(image: Raster, pass: Int, scratch: ByteArray, stopped: () -> Boolean): Decoded = memoryGuard {
+        decodeBounded(image, FALLBACK_BUDGET, listOf(pass, pass + 3), exact = false, scratch, stopped)
+    }
+
     internal fun <T> memoryGuard(block: () -> T): T = try {
         block()
     } catch (_: OutOfMemoryError) {
@@ -28,7 +33,8 @@ internal object ImageReader {
         throw CodeException("Insufficient memory to decode image")
     }
 
-    private fun decodeBounded(image: Raster, fallbackBudget: Long): Decoded {
+    private fun decodeBounded(image: Raster, fallbackBudget: Long, attempts: Iterable<Int> = 0..5, exact: Boolean = true,
+                              scratch: ByteArray? = null, stopped: () -> Boolean = { false }): Decoded {
         if (image.width !in 1..4096 || image.height !in 1..4096 ||
             image.width.toLong() * image.height != image.pixels.size.toLong())
             throw CodeException("Invalid raster bounds (maximum 4096 × 4096)")
@@ -44,7 +50,7 @@ internal object ImageReader {
             return null
         }
         // Exact exports take this inexpensive path, including quarter turns and reflections.
-        if (image.width == image.height) for (grid in ColorCode.grids) {
+        if (exact && image.width == image.height) for (grid in ColorCode.grids) {
             val unit = image.width.toDouble() / (grid + 8)
             for (mirror in listOf(false, true)) for (turn in 0..3) {
                 val result = attempt(grid) { gx, gy ->
@@ -60,24 +66,24 @@ internal object ImageReader {
         // Keep the original detector first. Screen raster/moire can fragment dark
         // finder runs; two fixed filter sizes also use phase-aware sampling.
         // Passes 3-5 repeat the same geometry, correcting for dim, tinted or uneven light.
-        var fallbackLuminance: ByteArray? = null
-        val located = mutableListOf<List<Finder>>()
-        for (attempt in 0..5) {
+        var fallbackLuminance = scratch
+        val located = arrayOfNulls<List<Finder>>(3)
+        for (attempt in attempts) {
             val pass = attempt % 3
             interpolate = pass != 0
             relight = attempt >= 3
             val radius = if (pass == 1) 2 else 1
             if (interpolate && finderScratchBytes(image.width, image.height, radius) > fallbackBudget)
                 throw CodeException("Finder fallback resource limit exceeded")
-            if (!relight) located += (if (interpolate) {
+            val finders = located[pass] ?: (if (interpolate) {
                 val buffer = fallbackLuminance ?: ByteArray(image.pixels.size).also { fallbackLuminance = it }
                 locate(image, finderImage(image, radius, buffer))
             } else locate(image))
-                .sortedByDescending { it.hits }.take(10)
-            val finders = located[pass]
+                .sortedByDescending { it.hits }.take(10).also { located[pass] = it }
             // Four corner finders allow a true projective transform, not just an affine estimate.
             for (a in 0 until finders.size - 3) for (b in a + 1 until finders.size - 2)
                 for (c in b + 1 until finders.size - 1) for (d in c + 1 until finders.size) {
+                    if (stopped()) throw CodeException("Stopped")
                     val group = listOf(finders[a], finders[b], finders[c], finders[d])
                     val cx = group.sumOf { it.x } / 4; val cy = group.sumOf { it.y } / 4
                     val ordered = group.sortedBy { atan2(it.y - cy, it.x - cx) }.map { Point(it.x, it.y) }
