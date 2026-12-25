@@ -1,7 +1,7 @@
 # Agent instructions
 
-- Treat `main` as the reviewed stable baseline; all future development and regular commits must go on `codex/development`.
-- Merge into `main` only with explicit user approval.
+- Treat `main` as the reviewed stable baseline. Only Evan may commit or merge into `main`; agents must never modify or merge into `main`.
+- All agent development and regular local commits belong on `codex/development` only.
 - Make regular, small, logical local commits of completed, verified work; do not leave long stretches of work uncommitted.
 - Do not commit generated builds, caches, secrets, or signing keys.
 - Preserve existing user work and unrelated changes.

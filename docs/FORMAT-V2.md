@@ -1,6 +1,6 @@
 # ColorCode format 2 / appearance 1 (five-color Square)
 
-Format 2 adds magenta as a fifth data color. The Android maker exports this format by default. The reader accepts both formats; format 1 retains its original palette, mapping and capacities. Older readers cannot read format 2. This remains an independent format requiring the custom reader.
+Format 2 adds magenta as a fifth data color. The app reads this format but no longer creates it. Format 1 retains its original palette, mapping and capacities. Older readers cannot read format 2. This remains an independent format requiring the custom reader.
 
 Everything in [format 1](FORMAT.md) remains the same except the changes specified here. The protected header's format byte at offset 4 is `02`; appearance remains `01`. Framing, CRC, grid IDs, Reed–Solomon parameters, interleaving, finders, timing patterns, quiet zone and renderer scales are unchanged.
 
@@ -26,6 +26,6 @@ The budget is `floor(data modules / 7) * 2`. Select the largest frame whose leng
 
 ## API and verification
 
-The core's existing default `encode`/`capacity` calls continue to use format 1. Pass `formatVersion = ColorCode.FIVE_COLOR_VERSION` to encode five-color symbols or calculate their capacity. `Symbol.formatVersion` selects the renderer palette; image reading tries both known formats and verifies that the protected format byte matches the sampled candidate. Unknown formats and appearances are rejected.
+The core's existing default `encode`/`capacity` calls continue to use format 1. Pass `formatVersion = ColorCode.FIVE_COLOR_VERSION` to encode five-color symbols or calculate their capacity. `Symbol.formatVersion` selects the renderer palette; image reading tries each known format and verifies that the protected format byte matches the sampled candidate. Unknown formats and appearances are rejected.
 
 Automated coverage includes maximum-capacity PNG round trips at all grids, empty and binary payloads, random payloads, independent base-5 unpacking, corrected damaged groups, color casts, rotations/reflections and the existing synthetic image-reader checks for both formats. A hash captured from the original encoder pins the format 1 cell mapping. Device and printer behavior still require testing.

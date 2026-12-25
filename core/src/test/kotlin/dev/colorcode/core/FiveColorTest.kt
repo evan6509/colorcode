@@ -138,9 +138,9 @@ class FiveColorTest {
     @Test fun paletteIsolationAndUnsupportedFormats() {
         val palette = SquareRenderer.palette(2); palette.fill(0)
         assertEquals(0xffcc33cc.toInt(), SquareRenderer.palette(2)[6])
-        rejects { ColorCode.capacity(57, 3) }
-        rejects { ColorCode.encode(byteArrayOf(), formatVersion = 3) }
-        rejects { SquareRenderer.render(encode(byteArrayOf()).copy(formatVersion = 3)) }
+        rejects { ColorCode.capacity(57, 4) }
+        rejects { ColorCode.encode(byteArrayOf(), formatVersion = 4) }
+        rejects { SquareRenderer.render(encode(byteArrayOf()).copy(formatVersion = 4)) }
         rejects { ColorCode.encode(byteArrayOf(), appearanceVersion = 2, formatVersion = 2) }
         rejects { SquareRenderer.render(encode(byteArrayOf()).copy(cells = IntArray(57 * 57) { 7 })) }
     }

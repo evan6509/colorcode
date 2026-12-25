@@ -58,4 +58,27 @@ class CameraFilesTest {
         assertArrayEquals(byteArrayOf(1, 0, -1), replacement.decoded)
         assertFalse(file.exists())
     }
+
+    @Test fun abandonedCapturesAreDeletedButTheCurrentRetryAndOtherFilesStay() {
+        val directory = temporary.newFolder()
+        val abandoned = List(2) { CameraFiles.create(directory, byteArrayOf(1)) }
+        val current = CameraFiles.create(directory, byteArrayOf(2))
+        val unrelated = java.io.File(current.parentFile, "notes.txt").apply { writeText("keep") }
+        CameraFiles.deleteExcept(directory, current.name)
+        assertTrue(abandoned.none { it.exists() })
+        assertTrue(current.exists() && unrelated.exists())
+        CameraFiles.deleteExcept(directory, null)
+        assertFalse(current.exists())
+        assertTrue(unrelated.exists())
+    }
+
+    @Test fun deletingAbandonedCapturesDoesNotFollowSymlinks() {
+        val directory = temporary.newFolder()
+        val file = CameraFiles.create(directory, byteArrayOf(7))
+        assertTrue(file.delete())
+        val outside = temporary.newFile().apply { writeText("secret") }
+        Files.createSymbolicLink(file.toPath(), outside.toPath())
+        CameraFiles.deleteExcept(directory, null)
+        assertEquals("secret", outside.readText())
+    }
 }

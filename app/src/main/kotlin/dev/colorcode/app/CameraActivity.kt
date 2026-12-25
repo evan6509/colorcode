@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
@@ -14,8 +15,17 @@ import android.os.*
 import android.util.Size
 import android.view.*
 import android.widget.*
+import dev.colorcode.core.Decoded
+import dev.colorcode.core.FrameReader
+import dev.colorcode.core.PreviewFrame
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
-/** Camera2 acquisition only. Captured pixels go through the same custom decoder as imported images. */
+/**
+ * Camera2 acquisition. Preview frames are read as they arrive and the first verified code ends the screen.
+ * Captured photos go back to the reader, which decodes them like imported images.
+ */
 class CameraActivity : Activity() {
     private lateinit var texture: TextureView
     private lateinit var message: TextView
@@ -26,6 +36,11 @@ class CameraActivity : Activity() {
     private var session: CameraCaptureSession? = null
     private var images: ImageReader? = null
     private var previewSurface: Surface? = null
+    /** Preview frames for live reading. Null when the camera cannot add them, leaving photos only. */
+    private var frames: ImageReader? = null
+    private var framesSupported = true
+    private var decoder: ExecutorService? = null
+    private var scanner: LiveScanner<Decoded>? = null
     private var previewSize = Size(1280, 720)
     private var sensorOrientation = 90
     private var front = false
@@ -34,6 +49,7 @@ class CameraActivity : Activity() {
     @Volatile private var generation = 0
     private var opening = false
     private val captures = CaptureMatcher<ByteArray>()
+    private val focusGate = FocusGate()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -57,6 +73,7 @@ class CameraActivity : Activity() {
             setOnClickListener {
                 isEnabled = false
                 message.text = "Focusing and capturing…"
+                scanner?.hold()
                 handler?.post { takePhoto() }
             }
         }
@@ -77,22 +94,42 @@ class CameraActivity : Activity() {
         active = true
         thread = HandlerThread("ColorCodeCamera").apply { start() }
         handler = Handler(thread!!.looper)
+        startScanner()
         if (texture.isAvailable) openCamera()
     }
     override fun onPause() {
         active = false; generation++; capture.isEnabled = false
+        scanner?.close(); scanner = null
+        decoder?.shutdown(); decoder = null // A read in progress sees the closed scanner and stops.
         handler?.post {
             session?.close(); session = null
             device?.close(); device = null
             images?.close(); images = null
+            frames?.close(); frames = null
             previewSurface?.release(); previewSurface = null
             opening = false
-            captures.pendingRequest?.let { captures.cancel(it) }
+            captures.pendingRequest?.let { captures.cancel(it); focusGate.cancel(it) }
         }
         thread?.quitSafely()
         thread?.join(1000)
         thread = null; handler = null
         super.onPause()
+    }
+
+    private fun startScanner() {
+        val executor = Executors.newSingleThreadExecutor().also { decoder = it }
+        val reader = FrameReader()
+        scanner = LiveScanner({ task -> try { executor.execute(task) } catch (_: RejectedExecutionException) {} },
+            { runOnUiThread(it) }, { frame, stopped -> reader.read(frame.toRaster(), stopped) }, ::finishWith,
+            { message.text = "Live reading stopped.\nHold still, then capture a photo instead." })
+    }
+
+    /** Main thread, and only while no photo is being taken. */
+    private fun finishWith(code: Decoded) {
+        if (!active || isFinishing) return
+        capture.isEnabled = false
+        setResult(RESULT_OK, Intent().putExtra(LIVE_RESULT, code))
+        finish()
     }
 
     private fun openCamera() {
@@ -122,10 +159,16 @@ class CameraActivity : Activity() {
             val photo = jpegSizes.filter { it.width.toLong() * it.height <= 5_000_000 }
                 .maxByOrNull { it.width.toLong() * it.height } ?: jpegSizes.minBy { it.width.toLong() * it.height }
             val previews = config.getOutputSizes(SurfaceTexture::class.java).toList()
-            previewSize = previews.filter { it.width <= 1920 && it.height <= 1080 }
-                .minByOrNull { kotlin.math.abs(it.width.toDouble() / it.height - photo.width.toDouble() / photo.height) + kotlin.math.abs(it.width - 1280) / 5000.0 }
-                ?: previews.minBy { it.width.toLong() * it.height }
+            val display = Point()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealSize(display)
+            fun choose(sizes: List<Size>) = streamSize(sizes.map { it.width to it.height }, photo.width.toDouble() / photo.height, display.x, display.y)
+                ?.let { Size(it.first, it.second) }
+            previewSize = choose(previews) ?: previews.minBy { it.width.toLong() * it.height }
             transformPreview()
+            frames?.close(); frames = null
+            if (framesSupported) choose(config.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty())
+                ?.let { frames = try { openFrames(it, cameraHandler, epoch) } catch (_: Exception) { null } }
             images = ImageReader.newInstance(photo.width, photo.height, ImageFormat.JPEG, 2).apply {
                 setOnImageAvailableListener({ source ->
                     while (true) {
@@ -161,6 +204,33 @@ class CameraActivity : Activity() {
         } catch (e: Exception) { opening = false; fail("Camera unavailable: ${e.message}") }
     }
 
+    private fun openFrames(size: Size, cameraHandler: Handler, epoch: Int) =
+        ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).apply {
+            val live = scanner
+            setOnImageAvailableListener({ source ->
+                // Always take and close the newest frame, even when unwanted, or the camera runs out of buffers.
+                val image = try { source.acquireLatestImage() } catch (_: IllegalStateException) { null }
+                image?.use {
+                    // Copied on this thread because it also closes the reader, which would free buffers still in use.
+                    if (active && generation == epoch) live?.offer { frame ->
+                        frame.copyFrom(image.width, image.height, image.planes.map { PreviewFrame.Plane(it.buffer, it.rowStride, it.pixelStride) })
+                    }
+                }
+            }, cameraHandler)
+        }
+
+    /** Try again with only the preview and photo streams if live frames were part of the failure. */
+    private fun previewFailed(text: String, camera: CameraDevice, cameraHandler: Handler, epoch: Int) {
+        if (!active || generation != epoch || device !== camera) return
+        val live = frames
+        if (live == null) { fail(text); return }
+        framesSupported = false
+        frames = null; live.close()
+        session = null
+        previewSurface?.release(); previewSurface = null
+        startPreview(camera, cameraHandler, epoch)
+    }
+
     @Suppress("DEPRECATION")
     private fun startPreview(camera: CameraDevice, cameraHandler: Handler, epoch: Int) {
         try {
@@ -168,22 +238,31 @@ class CameraActivity : Activity() {
             surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
             val surface = Surface(surfaceTexture); previewSurface = surface
             val jpegSurface = images?.surface ?: throw IllegalStateException("Capture stream unavailable")
-            camera.createCaptureSession(listOf(surface, jpegSurface), object : CameraCaptureSession.StateCallback() {
+            val frameSurface = frames?.surface
+            camera.createCaptureSession(listOfNotNull(surface, jpegSurface, frameSurface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(value: CameraCaptureSession) {
                     if (!active || generation != epoch || device !== camera) { value.close(); return }
                     session = value
                     try {
                         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(surface); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                            frameSurface?.let { addTarget(it) }
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                         }.build()
-                        value.setRepeatingRequest(request, null, cameraHandler)
-                        runOnUiThread { if (active && generation == epoch) capture.isEnabled = true }
-                    } catch (e: Exception) { fail("Cannot start preview: ${e.message}") }
+                        value.setRepeatingRequest(request, focusResults(epoch), cameraHandler)
+                        runOnUiThread {
+                            if (active && generation == epoch) {
+                                capture.isEnabled = true
+                                if (frameSurface != null) message.text = "Point the camera at a code to read it.\nKeep all four corners visible. If nothing happens, hold still and capture a photo."
+                            }
+                        }
+                    } catch (e: Exception) { previewFailed("Cannot start preview: ${e.message}", camera, cameraHandler, epoch) }
                 }
-                override fun onConfigureFailed(value: CameraCaptureSession) { value.close(); fail("Camera does not support this stream combination.") }
+                override fun onConfigureFailed(value: CameraCaptureSession) {
+                    value.close(); previewFailed("Camera does not support this stream combination.", camera, cameraHandler, epoch)
+                }
             }, cameraHandler)
-        } catch (e: Exception) { fail("Preview failed: ${e.message}") }
+        } catch (e: Exception) { previewFailed("Preview failed: ${e.message}", camera, cameraHandler, epoch) }
     }
 
     private fun takePhoto() {
@@ -191,49 +270,88 @@ class CameraActivity : Activity() {
         if (!active || camera == null || current == null || target == null || captures.pendingRequest != null) { fail("Camera is not ready.", true); return }
         val sequence = captures.begin()
         val epoch = generation
+        // Fixed-focus cameras have nothing to wait for.
+        if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF) takeStill(sequence, epoch)
+        else try {
+            focusGate.begin(sequence)
+            val focus = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                setTag(sequence)
+                addTarget(previewSurface!!); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            }.build()
+            current.capture(focus, focusResults(epoch), handler)
+            handler?.postDelayed({
+                if (active && generation == epoch && focusGate.timedOut(sequence)) takeStill(sequence, epoch)
+            }, FOCUS_LIMIT_MS)
+        } catch (e: Exception) { abortCapture(sequence, "Focus failed: ${e.message}") }
+        handler?.postDelayed({
+            if (active && generation == epoch) abortCapture(sequence, "Capture timed out. Try again.")
+        }, 10_000)
+    }
+
+    /** Watches preview frames, including the one carrying the focus trigger, for focus to finish. */
+    private fun focusResults(epoch: Int) = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            if (active && generation == epoch) (request.tag as? Long)?.let { focusGate.triggered(it, frameNumber) }
+        }
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (!active || generation != epoch) return
+            val focus = result.get(CaptureResult.CONTROL_AF_STATE)
+            val finished = focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || focus == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+            val searching = result.get(CaptureResult.CONTROL_AE_STATE) == CaptureResult.CONTROL_AE_STATE_SEARCHING
+            focusGate.result(result.frameNumber, finished, searching)?.let { takeStill(it, epoch) }
+        }
+    }
+
+    private fun takeStill(sequence: Long, epoch: Int) {
+        val camera = device ?: return; val current = session ?: return; val target = images?.surface ?: return
+        if (!active || generation != epoch || !captures.isPending(sequence)) return
         try {
-            // Trigger AF when supported. Continuous AF has already been running during preview.
-            if (afMode != CaptureRequest.CONTROL_AF_MODE_OFF) {
-                val focus = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                    addTarget(previewSurface!!); set(CaptureRequest.CONTROL_AF_MODE, afMode)
-                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-                }.build()
-                current.capture(focus, null, handler)
-            }
-            handler?.postDelayed({
-                if (!active || generation != epoch || !captures.isPending(sequence) || device !== camera) return@postDelayed
-                try {
-                    @Suppress("DEPRECATION")
-                    val degrees = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-                    val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                        setTag(sequence)
-                        addTarget(target); set(CaptureRequest.CONTROL_AF_MODE, afMode)
-                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                        set(CaptureRequest.JPEG_ORIENTATION, (sensorOrientation + (if (front) degrees else -degrees) + 360) % 360)
-                        set(CaptureRequest.JPEG_QUALITY, 100.toByte())
-                    }.build()
-                    current.capture(request, object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
-                            if (active && generation == epoch && request.tag == sequence)
-                                captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
+            @Suppress("DEPRECATION")
+            val degrees = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                setTag(sequence)
+                addTarget(target); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.JPEG_ORIENTATION, (sensorOrientation + (if (front) degrees else -degrees) + 360) % 360)
+                set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+            }.build()
+            current.capture(request, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
+                }
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
+                            captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
                         }
-                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                            if (active && generation == epoch && request.tag == sequence)
-                                result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
-                                    captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
-                                }
-                        }
-                        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                            if (active && generation == epoch && request.tag == sequence && captures.cancel(sequence))
-                                fail("Camera capture failed. Try again.", true)
-                        }
-                    }, handler)
-                } catch (e: Exception) { if (captures.cancel(sequence)) fail("Capture failed: ${e.message}", true) }
-            }, 500)
-            handler?.postDelayed({
-                if (active && generation == epoch && captures.cancel(sequence)) fail("Capture timed out. Try again.", true)
-            }, 10_000)
-        } catch (e: Exception) { if (captures.cancel(sequence)) fail("Focus failed: ${e.message}", true) }
+                }
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        abortCapture(sequence, "Camera capture failed. Try again.")
+                }
+            }, handler)
+        } catch (e: Exception) { abortCapture(sequence, "Capture failed: ${e.message}") }
+    }
+
+    /** Ends a capture the user may retry. A trigger locks focus, so release it or the retry reuses a bad distance. */
+    private fun abortCapture(sequence: Long, text: String) {
+        if (!captures.cancel(sequence)) return
+        focusGate.cancel(sequence)
+        releaseFocus()
+        fail(text, true)
+    }
+
+    private fun releaseFocus() {
+        if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF) return
+        val camera = device ?: return; val current = session ?: return; val surface = previewSurface ?: return
+        try {
+            current.capture(camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(surface); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            }.build(), null, handler)
+        } catch (_: Exception) { } // The camera is closing; reopening it resets focus.
     }
 
     private fun completeCapture(match: CaptureMatcher.Match<ByteArray>, epoch: Int) {
@@ -241,12 +359,12 @@ class CameraActivity : Activity() {
         try {
             val file = CameraFiles.create(filesDir, match.value)
             runOnUiThread {
-                if (active && generation == epoch) {
+                if (active && generation == epoch && !isFinishing) {
                     setResult(RESULT_OK, Intent().putExtra(CameraFiles.RESULT_NAME, file.name))
                     finish()
                 } else file.delete()
             }
-        } catch (e: Exception) { fail("Capture failed: ${e.message}", true) }
+        } catch (e: Exception) { releaseFocus(); fail("Capture failed: ${e.message}", true) }
     }
 
     private fun transformPreview() {
@@ -269,6 +387,17 @@ class CameraActivity : Activity() {
         texture.setTransform(matrix)
     }
     private fun fail(text: String, retry: Boolean = false) {
-        runOnUiThread { if (active) { message.text = text; capture.isEnabled = retry && device != null && session != null } }
+        runOnUiThread {
+            if (active) {
+                message.text = text; capture.isEnabled = retry && device != null && session != null
+                if (capture.isEnabled) scanner?.resume()
+            }
+        }
+    }
+    companion object {
+        /** A [Decoded] code read live, returned instead of a photo's [CameraFiles.RESULT_NAME]. */
+        const val LIVE_RESULT = "liveResult"
+        /** Slow lenses can take a second or two; the still must also fit in the overall capture timeout. */
+        private const val FOCUS_LIMIT_MS = 3_000L
     }
 }

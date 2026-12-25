@@ -81,6 +81,11 @@ class ProtocolTest {
             rejects { ColorCode.decode(SquareRenderer.render(symbol, 4)) }
         }
     }
+    @Test fun inRangeLengthCorruptionWithZeroPayloadRequiresFreshCrc() {
+        assertInRangeLengthCrcProtection(1) { bytes, updateCrc, change ->
+            reframe(ColorCode.encode(bytes), updateCrc, change)
+        }
+    }
     @Test fun crcRejectsChangedPayloadEvenWithValidRs() {
         val symbol = reframe(ColorCode.encode(byteArrayOf(1, 2, 3)), updateCrc = false) { it[17] = 99 }
         rejects { ColorCode.decode(SquareRenderer.render(symbol, 4)) }

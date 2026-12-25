@@ -12,4 +12,6 @@ echo "Testing packaged core: $classes, runtime: $stdlib"
 # First entry wins for dev.colorcode.core production classes; test classes remain in tests.jar.
 "$JAVA_HOME/bin/java" -Djava.awt.headless=true -cp "$classes:$tests_jar:$stdlib:$junit:$hamcrest" \
     org.junit.runner.JUnitCore dev.colorcode.core.CodecTest dev.colorcode.core.ProtocolTest \
-    dev.colorcode.core.ImageReaderTest dev.colorcode.core.CapacityTest dev.colorcode.core.FiveColorTest
+    dev.colorcode.core.ImageReaderTest dev.colorcode.core.CapacityTest dev.colorcode.core.FiveColorTest dev.colorcode.core.MonitorFinderTest \
+  dev.colorcode.core.SevenColorTest dev.colorcode.core.SevenColorOpticsTest dev.colorcode.core.FormatCompatibilityTest \
+  dev.colorcode.core.PreviewFrameTest dev.colorcode.core.FrameReaderTest

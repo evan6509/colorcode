@@ -15,7 +15,7 @@ import kotlin.math.*
 class ImageReaderTest(private val formatVersion: Int) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "format {0}")
-        fun versions() = listOf(arrayOf(1), arrayOf(2))
+        fun versions() = listOf(arrayOf(1), arrayOf(2), arrayOf(3))
     }
     private val payload = ByteArray(580).also { Random(388).nextBytes(it) }
     private fun image() = SquareRenderer.render(ColorCode.encode(payload, formatVersion = formatVersion), 8)

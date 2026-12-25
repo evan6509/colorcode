@@ -10,5 +10,34 @@ These are pending checks, not recorded passes. No APK was installed during the s
 6. Photograph displayed color codes at recorded module pitch, distance, angle, illumination, focus/exposure and device model. Test each payload/grid and record failures as well as successes. The current marker checks are strict. No result should appear unless framing, RS and CRC pass.
 7. If printing, record paper/printer/ink/profile, physical module pitch, lighting and capture device. Test actual printed samples rather than extrapolating from PNG or synthetic perspective tests.
 8. For a real optical density comparison, generate standard QR-L v10/v18/v28 using an independent validated QR encoder, with the same physical area and quiet-zone allocation. Compare payload and failure rates across devices and conditions. Also compare ECC strengths explicitly; the current digital comparison does not equalize optical robustness.
+9. On Make, switch between 4 and 7 colors and check that the byte limits and note change. Create a seven-color code, switch back to 4 colors without creating again, then save and share: both PNGs must still have seven colors. Rotate, and separately force-stop and relaunch: the seven-color preview must return. Import that PNG, and codes made by release v0.1.0, and check the bytes and color count shown.
+10. Photograph seven-color codes from a monitor and from paper, at each grid, beside four-color codes with the same payload and physical size. Record distance, lighting and failures. Include dim light and warm light. Seven colors should not leave experimental status without this.
+11. Photograph four-color codes on a monitor where thin bright lines are visible, and note how long a failed read takes.
+12. Photograph a code with a shadow across it, under a warm lamp and in a dim room. Then import a 12-megapixel photo in which a 129 × 129 code fills about a third of the frame. Record failures and how long failed reads take.
+13. After a failed camera read, confirm **Retry last photo** works, survives rotation, and is unavailable after closing the app and starting it again.
+14. Paste text longer than 4,863 characters. Confirm the app says the end was cut off, the counter shows it over the limit, and Create code refuses it.
+15. Check that the camera waits for focus. JVM tests cover only the decision logic, not what a phone reports. Live reading may finish first and close the screen without a photo; the run counts only if "Reading camera capture…" follows, so otherwise repeat it and tap sooner. The same applies to the photo checks in steps 5, 6 and 10–13. Record the phone model for each part:
+    - Point at something far away, move quickly to a code about 15 cm away and tap **Capture & read** at once. The photo should be sharp. Repeat at each grid with a seven-color code, and compare failures with a build from before this change.
+    - Hold still on a page of text until the preview is sharp, then capture. The photo should be taken almost at once.
+    - Aim at a blank wall, or hold the phone too close to focus. A photo must still be taken within about 3 seconds, not end in "Capture timed out".
+    - Tap capture as soon as the button is enabled, and again just after moving from a bright scene to a dim one. The photo should not be much too bright or dark.
+    - Force a failed or timed-out capture (this needs a Camera2 harness or a debug change), then move to a different distance. The preview should refocus, and the retry should be sharp.
+    - Leave the app while it says "Focusing and capturing…", then return. No photo should arrive from the earlier tap, and a new capture should work.
+    - If available, repeat on a phone whose camera has only `AUTO` focus, and on a fixed-focus camera, which should capture without waiting.
+16. Open the camera and point it at a code without pressing anything. Confirm it closes by itself and shows the same bytes and color count as an import. Record the time taken, distance and lighting for each grid, in four and seven colors, from a monitor and from paper, and where only **Capture & read** works.
+17. Point the camera away from any code, at text and at a busy scene for a few minutes. Confirm the preview stays smooth, nothing is reported and the phone does not get hot. Then point it at a code and confirm it is still read promptly.
+18. With a code in view, tap **Capture & read** just as the live read would finish, many times. Exactly one result must appear. Take a photo of something that is not a code, then open the camera again and read a code live: **Retry last photo** must still offer the failed photo. Tap **Capture & read** while the preview is blurred, then bring a code into view during the focus wait: no live result may arrive before the photo. Make a capture fail or time out, then move to a code at a different distance: the preview must refocus and live reading must read it without another tap.
+19. Press Home, rotate, lock the phone, cancel, and open another camera app while live reading runs, and again while it says "Focusing and capturing…". Confirm there is no crash, no late result and no camera left open, and that returning resumes live reading. Repeat with the front camera on a phone that has no back camera.
+20. Test an Android 8 phone and one whose camera reports the LEGACY hardware level. If the camera refuses the extra stream, the preview and **Capture & read** must work as before, including the wait for focus, with the original instructions shown. Confirm colors read correctly on phones from several manufacturers, since their preview color encoding may differ from the full-range BT.601 the app assumes.
 
-Do not interpret the existing synthetic JPEG, blur, projective or color-cast tests as these device/print results.
+Do not interpret the existing synthetic JPEG, blur, projective, preview-frame or color-cast tests as these device/print results.
+
+## Fresh-launch preview
+
+The sample launch, custom text on an 89 × 89 grid, three force-stop relaunches, and Home/return passed on a Pixel 7 on 2026-11-08. Restored screen previews decoded to the exact payload and matched pixel-for-pixel; see [the verification record](../evidence/fresh-launch/README.md). The remaining combinations below still need testing.
+
+- With no saved code, launch the app and confirm the sample preview appears without tapping Create code.
+- Create a code with different text and a binary payload at each grid size. Close the app, remove it from recents, and reopen it; confirm Last created code matches and Save PNG/Share PNG become available.
+- Force-stop and relaunch, then export/decode the restored preview and compare its exact bytes with the original payload.
+- Rotate while the launch preview is being restored and while a new code is being generated; confirm the newest completed code remains visible.
+- The fresh-launch editor resets to its default input; confirm editing it leaves Last created code intact until Create code is tapped.

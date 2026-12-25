@@ -36,6 +36,13 @@ internal object CameraFiles {
         try { resolve(filesDir, name).delete() } catch (_: FileNotFoundException) {}
     }
 
+    /** Remove captures that can no longer be retried. Pass the current retry name, if any, to keep it. */
+    fun deleteExcept(filesDir: File, keep: String?) {
+        try {
+            directory(filesDir).listFiles()?.forEach { if (it.name != keep) delete(filesDir, it.name) }
+        } catch (_: java.io.IOException) {}
+    }
+
     private fun directory(filesDir: File): File {
         val root = File(filesDir, "captures")
         if (Files.isSymbolicLink(root.toPath()) || (!root.isDirectory && !root.mkdirs()))
