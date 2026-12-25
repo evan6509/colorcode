@@ -10,6 +10,9 @@ These are pending checks, not recorded passes. No APK was installed during the s
 6. Photograph displayed color codes at recorded module pitch, distance, angle, illumination, focus/exposure and device model. Test each payload/grid and record failures as well as successes. The current marker checks are strict. No result should appear unless framing, RS and CRC pass.
 7. If printing, record paper/printer/ink/profile, physical module pitch, lighting and capture device. Test actual printed samples rather than extrapolating from PNG or synthetic perspective tests.
 8. For a real optical density comparison, generate standard QR-L v10/v18/v28 using an independent validated QR encoder, with the same physical area and quiet-zone allocation. Compare payload and failure rates across devices and conditions. Also compare ECC strengths explicitly; the current digital comparison does not equalize optical robustness.
+9. On Make, switch between 4 and 7 colors and check that the byte limits and note change. Create a seven-color code, switch back to 4 colors without creating again, then save and share: both PNGs must still have seven colors. Rotate, and separately force-stop and relaunch: the seven-color preview must return. Import that PNG, and codes made by release v0.1.0, and check the bytes and color count shown.
+10. Photograph seven-color codes from a monitor and from paper, at each grid, beside four-color codes with the same payload and physical size. Record distance, lighting and failures. Include dim light and warm light. Seven colors should not leave experimental status without this.
+11. Photograph four-color codes on a monitor where thin bright lines are visible, and note how long a failed read takes.
 
 Do not interpret the existing synthetic JPEG, blur, projective or color-cast tests as these device/print results.
 

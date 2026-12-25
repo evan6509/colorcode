@@ -4,10 +4,10 @@ ColorCode is an Android app for creating and reading a custom, QR-like color cod
 
 ## Features
 
-- Create four-color codes from text or files; choose a grid and see the byte capacity.
+- Create four-color codes from text or files; choose a grid and see the byte capacity. Seven-color codes are available as an experimental option.
 - Save or share lossless PNGs. Import an image or capture a photo to read a code.
 - Verify decoded data with error correction and a checksum, then display text or a hex preview, or export the original bytes.
-- Read both four-color format 1 and existing five-color format 2 codes. New codes use format 1.
+- Read four-color format 1, five-color format 2 and seven-color format 3 codes. New codes use format 1 unless you choose seven colors.
 - Keep payloads on-device. Release builds use the internet to check for GitHub updates and download an APK when requested.
 
 The camera uses a capture-and-read flow, not continuous scanning. Camera access requires permission; file access uses Android's document picker.
@@ -44,7 +44,7 @@ The fallback uses cached Kotlin compiler, JUnit, and Hamcrest files. `KOTLIN_LIB
 
 ## Using the app
 
-- **Make:** Enter text or select a file, choose a grid, and create a code. Save PNG for a permanent copy.
+- **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and create a code. Save PNG for a permanent copy.
 - **Read:** Import an image or take a photo. A failed camera decode offers **Retry last photo**.
 - **Share:** Each share creates a separate private PNG. Links expire after seven days; a later share removes expired files and revokes their grants.
 - **Updates:** Release builds check GitHub on launch and offer a manual check. Download and installation require user action; Android may ask for installation permission.
@@ -55,13 +55,15 @@ Encoding, imports, decoding, and exports retain their work across activity rotat
 
 ## Capacity and format
 
-| Grid | Format 1 payload capacity |
-|---|---:|
-| 57 × 57 | 599 bytes |
-| 89 × 89 | 1,591 bytes |
-| 129 × 129 | 3,484 bytes |
+| Grid | Four colors (format 1) | Five colors (format 2, read only) | Seven colors (format 3) |
+|---|---:|---:|---:|
+| 57 × 57 | 599 bytes | 664 bytes | 801 bytes |
+| 89 × 89 | 1,591 bytes | 1,820 bytes | 2,214 bytes |
+| 129 × 129 | 3,484 bytes | 3,998 bytes | 4,862 bytes |
 
-See [format 1](docs/FORMAT.md) for layout, framing, CRC, masking, interleaving, and Reed–Solomon details. [Format 2](docs/FORMAT-V2.md) describes the five-color palette, packing, and capacities. Both use the Square 1 appearance; unknown versions are rejected. The Kotlin core has no Android, AWT, or third-party runtime dependency.
+Seven-color codes need a sharper photograph, and release v0.1.0 cannot read them. Their camera and print reliability is untested apart from two monitor photographs. See the [measurements](evidence/seven-color-format-3/README.md).
+
+See [format 1](docs/FORMAT.md) for layout, framing, CRC, masking, interleaving, and Reed–Solomon details. [Format 2](docs/FORMAT-V2.md) describes the five-color palette, packing, and capacities, and [format 3](docs/FORMAT-V3.md) the seven-color one. Unknown versions are rejected. The Kotlin core has no Android, AWT, or third-party runtime dependency.
 
 ### Digital density comparison
 
@@ -77,7 +79,7 @@ The correction budgets differ: ColorCode uses 32 parity bytes per block, while t
 
 ## Verification and limits
 
-- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, and a JPEG conversion.
+- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, monitor banding, and JPEG conversion. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).
 - A later Dev build showed the sample on fresh launch and restored custom text through three force-stop relaunches. The previews decoded to the exact bytes. See the [fresh-launch record](evidence/fresh-launch/README.md).
 - An earlier five-color development build was installed and produced a preview. See its [verification record](evidence/magenta/README.md).

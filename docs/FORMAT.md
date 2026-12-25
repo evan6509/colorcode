@@ -1,6 +1,6 @@
 # ColorCode format 1 / appearance 1 (Square)
 
-This specification remains unchanged for legacy four-color images. The Android maker now uses [format 2 with five data colors](FORMAT-V2.md); the current reader supports both formats. Version-specific statements below describe format 1.
+This is the default for new codes. The reader also supports [format 2 with five data colors](FORMAT-V2.md) and the experimental [format 3 with seven](FORMAT-V3.md). Version-specific statements below describe format 1.
 
 This is an independent format, not QR, JAB Code or a compatible implementation of either. Coordinates below are module coordinates with a top-left origin. Arrays are row-major. All multibyte integers are unsigned big-endian unless explicitly stated. Only the listed grid sizes are valid.
 
@@ -67,6 +67,6 @@ Structural black/white modules must all pass fixed luminance checks. Color patch
 
 ## Versioning rule
 
-Format version governs framing, mapping, ECC and grid/capacity rules. Appearance version governs rendering and its matching sampler. Square 1 is immutable: never alter its palette, module mapping, marker positions or reserved cells in place. The current encoder and renderer accept only appearance 1; the decoder explicitly rejects unknown IDs.
+Format version governs framing, mapping, ECC and grid/capacity rules. Appearance version governs rendering and its matching sampler. Square 1 is immutable: never alter its palette, module mapping, marker positions or reserved cells in place. Registered format/appearance pairs are 1/1, 2/1 and 3/2; everything else is rejected. Never reuse a number: 2/2 was used by unreleased seven-color builds and is withdrawn.
 
 To introduce an appearance, add a new renderer and matching image-reader candidate, assign a new appearance ID in the protected header, retain the old reader and add cross-version fixtures. A visually different style must still preserve data-module identity and be measurably decodable. A different bit packing, layout, ECC or byte-capacity rule needs a new format version. No future style is claimed compatible until implemented and tested.
