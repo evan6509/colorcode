@@ -57,7 +57,16 @@ class MainActivity : Activity() {
     private var correctedBytes = 0
     private var decodedFormat = ColorCode.FORMAT_VERSION
     private var checkingUpdate = false
-    private var page = 0
+    private var page = MAKE
+    private val tabs = mutableListOf<Button>()
+    private lateinit var scroll: ScrollView
+    private lateinit var output: LinearLayout
+    private lateinit var details: TextView
+    private lateinit var create: Button
+    private lateinit var useText: Button
+    private val navy = Color.rgb(32, 60, 128)
+    private val teal = Color.rgb(0, 111, 99)
+    private val tint = Color.rgb(227, 234, 246)
     private val ink = Color.rgb(25, 42, 61)
     private val muted = Color.rgb(82, 98, 113)
 
@@ -70,11 +79,8 @@ class MainActivity : Activity() {
             val main = Handler(Looper.getMainLooper())
             RetainedWork<MainActivity>({ executor.execute(it) }, { main.post(it) }, { message -> setWorkStatus(message) }, { executor.shutdown() })
         }
-        val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
-        val root = column().apply { setPadding(dp(20), dp(16), dp(20), dp(32)) }
-        scroll.addView(root)
-        // Target 36 draws edge-to-edge. Keep controls outside system bars and the keyboard.
-        scroll.setOnApplyWindowInsetsListener { v, insets ->
+        val root = column().apply { isFocusableInTouchMode = true }
+        root.setOnApplyWindowInsetsListener { v, insets ->
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -82,25 +88,47 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
+            v.setPadding(v.paddingLeft + dp(16), v.paddingTop + dp(8),
+                v.paddingRight + dp(16), v.paddingBottom + dp(8))
             insets
         }
-        setContentView(scroll)
-        root.addView(label(applicationInfo.loadLabel(packageManager).toString(), 30, ink))
-        root.addView(label("More color. More room for your data.", 16, muted))
-        root.addView(label("ON-DEVICE CODES  •  FOUR OR SEVEN COLORS", 12, Color.rgb(0, 116, 104)))
+        setContentView(root)
+        val header = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        header.addView(ImageView(this).apply { setImageResource(applicationInfo.icon) }, dp(32), dp(32))
+        header.addView(label(applicationInfo.loadLabel(packageManager).toString(), 22, ink).apply {
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }, weight().apply { marginStart = dp(8) })
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) {
-            root.addView(button("Check for updates") { checkForUpdates(manual = true) })
+            header.addView(button("Updates") { checkForUpdates(manual = true) }.apply {
+                contentDescription = "Check for updates"
+            })
             if (state == null) checkForUpdates(manual = false)
         }
-        val tabs = row()
-        tabs.addView(button("Make") { showPage(0) }, weight())
-        tabs.addView(button("Read") { showPage(1) }, weight())
-        root.addView(tabs)
-        status = label("Ready. Everything stays on this device.", 14, muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        root.addView(header)
+        val navigation = row()
+        listOf("Make", "Preview", "Read").forEachIndexed { index, name ->
+            val tab = button(name) { showPage(index) }
+            tabs.add(tab)
+            navigation.addView(tab, weight())
+        }
+        root.addView(navigation)
+        status = label("", 14, muted).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, 0, 0, 0)
+        }
         root.addView(status)
-        maker = card(); reader = card()
-        root.addView(maker); root.addView(reader)
-        buildMaker(); buildReader()
+        maker = card()
+        reader = card()
+        scroll = ScrollView(this).apply {
+            addView(column().apply { addView(maker); addView(reader) })
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        output = column()
+        root.addView(output, LinearLayout.LayoutParams(-1, 0, 1f))
+        buildMaker()
+        buildReader()
+        root.addView(create)
+        root.addView(saveData)
         text.setText(state?.getString("text") ?: DEFAULT_TEXT)
         fileBytes = state?.getByteArray("file"); fileName = state?.getString("name") ?: fileName
         colors.setSelection(state?.getInt("colors") ?: 0)
@@ -139,7 +167,7 @@ class MainActivity : Activity() {
                 else bitmap.recycle()
             }
         }
-        showPage(state?.getInt("page") ?: 0)
+        showPage(state?.getInt("page") ?: MAKE)
     }
 
     private fun checkForUpdates(manual: Boolean) {
@@ -172,10 +200,17 @@ class MainActivity : Activity() {
     }
 
     private fun buildMaker() {
-        maker.addView(label("Make a color code", 23, ink))
-        maker.addView(label("Write text or choose a small binary file. Export the result as a lossless PNG.", 15, muted))
+        val inputs = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        source = label("Text", 17, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        inputs.addView(source, weight())
+        inputs.addView(button("Choose file") { openDocument("*/*", OPEN_BINARY) })
+        useText = button("Use text") { fileBytes = null; updateSource() }
+        inputs.addView(useText)
+        maker.addView(inputs)
         text = EditText(this).apply {
-            hint = "Text to encode"; minLines = 3; maxLines = 8
+            hint = "Text to encode"; minLines = 3; maxLines = 5
+            gravity = android.view.Gravity.TOP
+            setTextColor(ink)
             // One past the largest capacity, so a cut-off paste is over the limit and cannot be encoded unnoticed.
             filters = arrayOf(object : android.text.InputFilter.LengthFilter(ColorCode.MAX_SEVEN_COLOR_PAYLOAD + 1) {
                 override fun filter(source: CharSequence?, start: Int, end: Int, dest: android.text.Spanned?, dstart: Int, dend: Int) =
@@ -191,15 +226,9 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updateSource() }
             override fun afterTextChanged(s: Editable?) {}
         })
-        val sourceButtons = row()
-        sourceButtons.addView(button("Choose file") { openDocument("*/*", OPEN_BINARY) }, weight())
-        sourceButtons.addView(button("Use text") { fileBytes = null; updateSource() }, weight())
-        maker.addView(sourceButtons)
-        source = label("Text • UTF-8", 14, ink); maker.addView(source)
-        maker.addView(label("Colors", 14, ink))
         colors = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("4 colors • standard", "7 colors • experimental, holds more"))
+                listOf("4 colors • standard", "7 colors • experimental"))
             contentDescription = "Number of data colors"
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -210,7 +239,6 @@ class MainActivity : Activity() {
         }
         maker.addView(colors)
         colorNote = label("", 13, muted); maker.addView(colorNote)
-        maker.addView(label("Code size", 14, ink))
         size = Spinner(this).apply {
             contentDescription = "Grid size and maximum byte capacity"
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -219,7 +247,8 @@ class MainActivity : Activity() {
             }
         }
         maker.addView(size)
-        maker.addView(button("Create code") {
+        create = button("Create code", primary = true) {
+            hideKeyboard()
             val bytes = fileBytes?.copyOf() ?: text.text.toString().toByteArray(Charsets.UTF_8)
             val grid = ColorCode.grids[size.selectedItemPosition]
             val format = selectedFormat()
@@ -229,38 +258,37 @@ class MainActivity : Activity() {
                 try { store.save(bytes, grid, format); bitmap }
                 catch (e: Exception) { bitmap.recycle(); throw e }
             }, discard = { it.recycle() }) { showBitmap(it, bytes, grid, format) }
-        })
-        maker.addView(label("Last created code", 14, ink))
+        }
+        details = label("", 15, ink).apply { gravity = android.view.Gravity.CENTER }
+        output.addView(details)
         preview = ImageView(this).apply {
             adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Generated ColorCode image"
             setBackgroundColor(Color.WHITE)
         }
-        maker.addView(preview, LinearLayout.LayoutParams(-1, dp(320)))
+        output.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
         val exports = row()
         savePng = button("Save PNG") { createDocument("image/png", "colorcode.png", SAVE_PNG) }.apply { isEnabled = false }
-        sharePng = button("Share PNG") { share() }.apply { isEnabled = false }
-        exports.addView(savePng, weight()); exports.addView(sharePng, weight()); maker.addView(exports)
-        maker.addView(label("Custom reader required. This is not a standard QR code. Keep the white border and original colors.", 13, muted))
+        sharePng = button("Share PNG", primary = true) { share() }.apply { isEnabled = false }
+        exports.addView(savePng, weight())
+        exports.addView(sharePng, weight())
+        output.addView(exports)
     }
 
     private fun buildReader() {
-        reader.addView(label("Read a color code", 23, ink))
-        reader.addView(label("Import an image, or point the camera at a code.", 15, muted))
         val buttons = row()
         buttons.addView(button("Open image") { openDocument("image/*", OPEN_IMAGE) }, weight())
-        buttons.addView(button("Camera") {
+        buttons.addView(button("Camera", primary = true) {
             if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
             else requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION)
         }, weight())
         reader.addView(buttons)
         retryPhoto = button("Retry last photo") { readCapture() }.apply { isEnabled = false }
         reader.addView(retryPhoto)
-        reader.addView(label("Camera reading is experimental. Use even light, keep all four corners visible and fill the frame. Imported PNGs are the best-tested path.", 13, muted))
+        reader.addView(label("For best results, open a PNG. For camera scans, keep all four corners visible in even light.", 13, muted))
         result = label("Decoded text or a binary preview will appear here.", 16, ink).apply { setTextIsSelectable(true) }
         reader.addView(result)
         saveData = button("Save exact bytes") { createDocument("application/octet-stream", "decoded.bin", SAVE_DATA) }.apply { isEnabled = false }
-        reader.addView(saveData)
     }
 
     private fun selectedFormat() =
@@ -282,14 +310,43 @@ class MainActivity : Activity() {
         val cap = ColorCode.capacity(grid, selectedFormat())
         counter.text = "$count / $cap bytes" + if (count > cap) " • choose a larger grid or less data" else ""
         counter.setTextColor(if (count > cap) Color.rgb(170, 45, 45) else muted)
-        if (::source.isInitialized) source.text = if (fileBytes != null) "File: $fileName ($count bytes)" else "Text • UTF-8"
+        val file = fileBytes != null
+        source.text = if (file) fileName else "Text"
+        text.visibility = if (file) View.GONE else View.VISIBLE
+        useText.visibility = if (file) View.VISIBLE else View.GONE
     }
-    private fun showPage(index: Int) { page = index; maker.visibility = if (index == 0) View.VISIBLE else View.GONE; reader.visibility = if (index == 1) View.VISIBLE else View.GONE }
+
+    private fun hideKeyboard() {
+        text.clearFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(text.windowToken, 0)
+    }
+
+    private fun showPage(index: Int) {
+        if (page != index) {
+            hideKeyboard()
+            status.text = ""
+        }
+        page = index
+        tabs.forEachIndexed { i, tab -> tab.isSelected = i == page }
+        maker.visibility = if (page == MAKE) View.VISIBLE else View.GONE
+        create.visibility = maker.visibility
+        reader.visibility = if (page == READ) View.VISIBLE else View.GONE
+        saveData.visibility = if (page == READ && decoded != null) View.VISIBLE else View.GONE
+        output.visibility = if (page == PREVIEW) View.VISIBLE else View.GONE
+        scroll.visibility = if (page == PREVIEW) View.GONE else View.VISIBLE
+        scroll.scrollTo(0, 0)
+    }
+
     private fun showBitmap(bitmap: Bitmap, bytes: ByteArray, grid: Int, format: Int, announce: Boolean = true) {
         pngBitmap?.recycle(); pngBitmap = bitmap; madeBytes = bytes; madeGrid = grid; madeFormat = format
         preview.setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
         savePng.isEnabled = true; sharePng.isEnabled = true
-        if (announce) status.text = "Created ${bytes.size} bytes • $grid × $grid • ${colorCount(format)} colors. PNG is ready."
+        details.text = "${bytes.size} bytes • $grid × $grid • ${colorCount(format)} colors"
+        if (announce) {
+            showPage(PREVIEW)
+            status.text = ""
+        }
     }
     private fun showDecoded(value: Decoded) {
         decoded = value.bytes
@@ -303,6 +360,10 @@ class MainActivity : Activity() {
         result.text = "${value.bytes.size} exact bytes • ${value.correctedBytes} bytes corrected • ${colorCount(value.formatVersion)} colors\n" +
             if (utf8 != null) "UTF-8\n\n${utf8.replace("\u0000", "\\0")}" else "Binary • hex preview\n\n$hex${if (value.bytes.size > 256) "\n…" else ""}"
         saveData.isEnabled = true
+        if (page == READ) {
+            saveData.visibility = View.VISIBLE
+            scroll.scrollTo(0, 0)
+        }
         status.text = "Decoded successfully. Checksum verified."
     }
 
@@ -311,7 +372,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         if (requestCode == CAMERA) {
-            showPage(1)
+            showPage(READ)
             @Suppress("DEPRECATION") // The typed replacement needs API 33.
             val live = data?.getSerializableExtra(CameraActivity.LIVE_RESULT) as? Decoded
             // A live read has no photo of its own, so an earlier photo that failed can still be retried.
@@ -377,6 +438,7 @@ class MainActivity : Activity() {
     }
     private fun clearDecoded() {
         decoded = null; correctedBytes = 0; saveData.isEnabled = false
+        saveData.visibility = View.GONE
         result.text = "No verified payload from this attempt yet."
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -426,6 +488,7 @@ class MainActivity : Activity() {
         actions.forEach { it.isEnabled = idle }
         savePng.isEnabled = idle && pngBitmap != null; sharePng.isEnabled = idle && pngBitmap != null
         saveData.isEnabled = idle && decoded != null
+        retryPhoto.visibility = if (retryCapture != null && idle) View.VISIBLE else View.GONE
         retryPhoto.isEnabled = idle && retryCapture != null
         if (!message.isNullOrEmpty()) status.text = message
     }
@@ -461,10 +524,25 @@ class MainActivity : Activity() {
     private fun label(value: String, sp: Int, color: Int) = TextView(this).apply {
         text = value; textSize = sp.toFloat(); setTextColor(color); setPadding(0, dp(6), 0, dp(6))
     }
-    private fun button(value: String, action: () -> Unit) = Button(this).apply {
-        text = value; isAllCaps = false; setOnClickListener { action() }; actions.add(this)
+    private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+        text = value
+        isAllCaps = false
+        minimumHeight = dp(48)
+        minWidth = 0
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled),
+            intArrayOf(android.R.attr.state_selected), intArrayOf())
+        backgroundTintList = android.content.res.ColorStateList(states,
+            intArrayOf(tint, navy, if (primary) teal else tint))
+        setTextColor(android.content.res.ColorStateList(states,
+            intArrayOf(muted, Color.WHITE, if (primary) Color.WHITE else navy)))
+        setOnClickListener { action() }
+        actions.add(this)
     }
     companion object {
+        private const val MAKE = 0
+        private const val PREVIEW = 1
+        private const val READ = 2
         private const val DEFAULT_TEXT = "Color is data. 🌈"
         private const val OPEN_BINARY = 10; private const val OPEN_IMAGE = 11; private const val SAVE_PNG = 12
         private const val SAVE_DATA = 13; private const val CAMERA = 14; private const val CAMERA_PERMISSION = 15
