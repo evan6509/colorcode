@@ -124,9 +124,13 @@ class MainActivity : Activity() {
             }
         }
         if (madeBytes == null && retained == null) {
-            val store = LastCodeStore(File(filesDir, "last-code"))
+            val directory = filesDir
+            val store = LastCodeStore(File(directory, "last-code"))
             val sample = DEFAULT_TEXT.toByteArray(Charsets.UTF_8)
+            // Only saved state can name a capture to retry, so a fresh launch has none.
+            val abandonCaptures = state == null
             background("", {
+                if (abandonCaptures) CameraFiles.deleteExcept(directory, null)
                 val code = store.load() ?: LastCodeStore.Code(sample, 57, ColorCode.FORMAT_VERSION)
                 code to makeBitmap(code.bytes, code.grid, code.format)
             }, discard = { it.second.recycle() }) { (code, bitmap) ->
@@ -172,7 +176,11 @@ class MainActivity : Activity() {
         maker.addView(label("Write text or choose a small binary file. Export the result as a lossless PNG.", 15, muted))
         text = EditText(this).apply {
             hint = "Text to encode"; minLines = 3; maxLines = 8
-            filters = arrayOf(android.text.InputFilter.LengthFilter(ColorCode.MAX_SEVEN_COLOR_PAYLOAD))
+            // One past the largest capacity, so a cut-off paste is over the limit and cannot be encoded unnoticed.
+            filters = arrayOf(object : android.text.InputFilter.LengthFilter(ColorCode.MAX_SEVEN_COLOR_PAYLOAD + 1) {
+                override fun filter(source: CharSequence?, start: Int, end: Int, dest: android.text.Spanned?, dstart: Int, dend: Int) =
+                    super.filter(source, start, end, dest, dstart, dend)?.also { status.text = "That text is too long for any code, so the end was cut off." }
+            })
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
             contentDescription = "UTF-8 payload text"
         }
@@ -308,6 +316,7 @@ class MainActivity : Activity() {
             try { CameraFiles.resolve(filesDir, name) }
             catch (_: java.io.IOException) { status.text = "Camera returned an invalid capture."; return }
             retryCapture = name
+            CameraFiles.deleteExcept(filesDir, name)
             readCapture()
             return
         }
@@ -469,22 +478,26 @@ private fun makeBitmap(bytes: ByteArray, grid: Int, format: Int): Bitmap {
     return Bitmap.createBitmap(raster.pixels, raster.width, raster.height, Bitmap.Config.ARGB_8888)
 }
 
-private fun readImage(input: () -> ByteArray): Decoded = loadImage(decode = {
-    val data = input()
+private fun readImage(input: () -> ByteArray): Decoded {
+    val data = loadImage(input, {}) { it }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 200_000_000)
         throw CodeException("Unsupported image or excessive image dimensions")
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
-    BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply {
-        inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
-    }) ?: throw CodeException("Cannot open image")
-}, recycle = { it.recycle() }, read = { bitmap ->
-    val pixels = IntArray(bitmap.width * bitmap.height)
-    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-    ColorCode.decode(Raster(bitmap.width, bitmap.height, pixels))
-})
+    val runtime = Runtime.getRuntime()
+    val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+    return readAtSamples(imageSamples(bounds.outWidth, bounds.outHeight, available)) { sample ->
+        loadImage(decode = {
+            BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply {
+                inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
+            }) ?: throw CodeException("Cannot open image")
+        }, recycle = { it.recycle() }, read = { bitmap ->
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            ColorCode.decode(Raster(bitmap.width, bitmap.height, pixels))
+        })
+    }
+}
 
 internal fun readLimited(input: InputStream, maximum: Int): ByteArray {
     val output = ByteArrayOutputStream()
