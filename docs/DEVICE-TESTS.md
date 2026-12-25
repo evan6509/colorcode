@@ -24,8 +24,13 @@ These are pending checks, not recorded passes. No APK was installed during the s
     - Force a failed or timed-out capture (this needs a Camera2 harness or a debug change), then move to a different distance. The preview should refocus, and the retry should be sharp.
     - Leave the app while it says "Focusing and capturing…", then return. No photo should arrive from the earlier tap, and a new capture should work.
     - If available, repeat on a phone whose camera has only `AUTO` focus, and on a fixed-focus camera, which should capture without waiting.
+16. Open the camera and point it at a code without pressing anything. Confirm it closes by itself and shows the same bytes and color count as an import. Record the time taken, distance and lighting for each grid, in four and seven colors, from a monitor and from paper, and where only **Capture & read** works.
+17. Point the camera away from any code, at text and at a busy scene for a few minutes. Confirm the preview stays smooth, nothing is reported and the phone does not get hot. Then point it at a code and confirm it is still read promptly.
+18. With a code in view, tap **Capture & read** just as the live read would finish, many times. Exactly one result must appear. Take a photo of something that is not a code, then open the camera again and read a code live: **Retry last photo** must still offer the failed photo. Make a capture fail or time out and confirm live reading continues.
+19. Press Home, rotate, lock the phone, cancel, and open another camera app while live reading runs. Confirm there is no crash, no late result and no camera left open, and that returning resumes live reading. Repeat with the front camera on a phone that has no back camera.
+20. Test an Android 8 phone and one whose camera reports the LEGACY hardware level. If the camera refuses the extra stream, the preview and **Capture & read** must work as before, with the original instructions shown. Confirm colors read correctly on phones from several manufacturers, since their preview color encoding may differ from the full-range BT.601 the app assumes.
 
-Do not interpret the existing synthetic JPEG, blur, projective or color-cast tests as these device/print results.
+Do not interpret the existing synthetic JPEG, blur, projective, preview-frame or color-cast tests as these device/print results.
 
 ## Fresh-launch preview
 

@@ -12,7 +12,7 @@ data class Symbol(val grid: Int, val cells: IntArray, val appearanceVersion: Int
 data class Decoded(
     val bytes: ByteArray, val correctedBytes: Int,
     val formatVersion: Int = 1, val appearanceVersion: Int = 1, val grid: Int = 57
-)
+) : java.io.Serializable // Live reads pass this whole object between screens, so new fields are never lost on the way.
 
 /** Independent, nonstandard formats. See docs/FORMAT.md, docs/FORMAT-V2.md and docs/FORMAT-V3.md. */
 object ColorCode {
