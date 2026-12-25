@@ -64,4 +64,11 @@ class LightingTest {
         val message = failure(Raster(300, 200, IntArray(60_000) { -1 }))
         assertEquals("No valid ColorCode found. Keep all four markers visible, sharp and in color.", message)
     }
+
+    @Test fun intactCodesFromNewerVersionsAreNotCalledDamaged() {
+        for (version in versions) for ((format, appearance) in listOf(99 to 1, version to 99)) {
+            val message = failure(SquareRenderer.render(TestImages.frame(version, format, appearance)))
+            assertTrue("version=$version: $message", message.startsWith("This ColorCode needs a newer version of the app"))
+        }
+    }
 }

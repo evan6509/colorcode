@@ -5,7 +5,7 @@ import java.util.zip.CRC32
 class CodeException internal constructor(message: String, internal val stage: Stage) : IllegalArgumentException(message) {
     constructor(message: String) : this(message, Stage.SEARCH)
     /** How far a reading attempt got, so the closest one can explain a failed search. */
-    internal enum class Stage { SEARCH, COLOR, DATA }
+    internal enum class Stage { SEARCH, COLOR, DATA, VERSION }
 }
 data class Raster(val width: Int, val height: Int, val pixels: IntArray)
 data class Symbol(val grid: Int, val cells: IntArray, val appearanceVersion: Int = 1, val formatVersion: Int = 1)
@@ -33,7 +33,7 @@ object ColorCode {
     }
 
     fun capacity(grid: Int, formatVersion: Int = FORMAT_VERSION): Int {
-        val positions = Layout(grid, formatVersion).positions.size
+        val positions = Layout.of(grid, formatVersion).positions.size
         val raw = when (formatVersion) {
             FIVE_COLOR_VERSION -> positions / 7 * 2
             SEVEN_COLOR_VERSION -> positions / 5 * 14 / 8
@@ -51,7 +51,7 @@ object ColorCode {
     fun encode(bytes: ByteArray, grid: Int = 57, formatVersion: Int = FORMAT_VERSION,
                appearanceVersion: Int = appearance(formatVersion)): Symbol {
         if (appearanceVersion != appearance(formatVersion)) throw CodeException("Unsupported appearance: $appearanceVersion")
-        val layout = Layout(grid, formatVersion)
+        val layout = Layout.of(grid, formatVersion)
         val cap = capacity(grid, formatVersion)
         if (bytes.size > cap) throw CodeException("${bytes.size} bytes exceeds $grid × $grid capacity of $cap bytes")
         val frame = ByteArray(cap + HEADER)
@@ -95,7 +95,7 @@ object ColorCode {
     fun decode(image: Raster): Decoded = ImageReader.decode(image)
 
     internal fun decodeCells(grid: Int, cells: IntArray, formatVersion: Int = FORMAT_VERSION): Decoded {
-        val layout = Layout(grid, formatVersion)
+        val layout = Layout.of(grid, formatVersion)
         val frameSize = capacity(grid, formatVersion) + HEADER
         val sizes = generateSequence(frameSize) { (it - 223).takeIf { n -> n > 0 } }
             .map { minOf(223, it) + 32 }.toList()
@@ -141,10 +141,10 @@ object ColorCode {
         }
         if (!frame.copyOfRange(0, 4).contentEquals(byteArrayOf(0x43, 0x43, 0x4f, 0x44)))
             throw CodeException("Invalid ColorCode signature")
-        if (frame[4].toInt() != formatVersion) throw CodeException("Unsupported format version")
-        if (frame[5].toInt() != appearance(formatVersion)) throw CodeException("Unsupported appearance version")
+        if (frame[4].toInt() != formatVersion) throw CodeException("Unsupported format version", CodeException.Stage.VERSION)
+        if (frame[5].toInt() != appearance(formatVersion)) throw CodeException("Unsupported appearance version", CodeException.Stage.VERSION)
         if (frame[6].toInt() != grids.indexOf(grid) || frame[7].toInt() != 0)
-            throw CodeException("Invalid grid or reserved flags")
+            throw CodeException("Invalid grid or reserved flags", CodeException.Stage.VERSION)
         val length = getInt(frame, 8)
         if (length !in 0..capacity(grid, formatVersion)) throw CodeException("Invalid payload length")
         val bytes = frame.copyOfRange(HEADER, HEADER + length)
@@ -214,8 +214,13 @@ internal class Layout(val grid: Int, val formatVersion: Int = ColorCode.FORMAT_V
         val value = x + 2 * y + (x * y) % 3
         return if (formatVersion == ColorCode.FORMAT_VERSION) value and 3 else value % dataColors.size
     }
-    /** Optical identifier printed in seven-color symbols: "CC", format 3, appearance 2. */
-    companion object { const val BOOTSTRAP = 0x43430302 }
+    companion object {
+        /** Optical identifier printed in seven-color symbols: "CC", format 3, appearance 2. */
+        const val BOOTSTRAP = 0x43430302
+        private val cache = java.util.concurrent.ConcurrentHashMap<Pair<Int, Int>, Layout>()
+        /** Shared layout, which callers must not modify. Capacity checks run on every keystroke, and failed reads need thousands. */
+        fun of(grid: Int, formatVersion: Int) = cache.getOrPut(grid to formatVersion) { Layout(grid, formatVersion) }
+    }
 }
 
 /** Renderer is separate from framing so later appearances can be registered explicitly. */
@@ -237,7 +242,7 @@ object SquareRenderer {
         val bordered = symbol.formatVersion == ColorCode.SEVEN_COLOR_VERSION
         val minScale = if (bordered) 5 else 1
         if (scale !in minScale..16) throw CodeException("Module scale must be $minScale–16 pixels")
-        val fixed = Layout(symbol.grid, symbol.formatVersion).fixed
+        val fixed = Layout.of(symbol.grid, symbol.formatVersion).fixed
         val side = (symbol.grid + 8) * scale
         val pixels = IntArray(side * side) { colors[5] }
         for (y in 0 until symbol.grid) for (x in 0 until symbol.grid) {

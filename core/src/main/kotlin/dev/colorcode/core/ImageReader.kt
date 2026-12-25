@@ -8,8 +8,6 @@ internal object ImageReader {
     internal data class Finder(var x: Double, var y: Double, var unit: Double, var hits: Int)
 
     private const val FALLBACK_BUDGET = 17L * 1024 * 1024
-    // Layouts never change once built, and failed searches revisit them thousands of times.
-    private val layouts by lazy { (1..3).associateWith { v -> ColorCode.grids.associateWith { Layout(it, v) } } }
 
     // Includes all primitive array payloads, plus conservative array-header allowance.
     internal fun finderScratchBytes(width: Int, height: Int, radius: Int): Long {
@@ -100,6 +98,7 @@ internal object ImageReader {
         }
         val reason = closest
         throw CodeException(when (reason?.stage) {
+            CodeException.Stage.VERSION -> "This ColorCode needs a newer version of the app. (${reason.message})"
             CodeException.Stage.DATA -> "Found a ColorCode, but too much of it is damaged or blurred to read. Hold steady and move closer. (${reason.message})"
             CodeException.Stage.COLOR -> "Found a ColorCode, but its colors are unclear. Use brighter, even light. (${reason.message})"
             else -> "No valid ColorCode found. Keep all four markers visible, sharp and in color."
@@ -108,7 +107,7 @@ internal object ImageReader {
 
     internal fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point, interpolate: Boolean,
                         relight: Boolean = false): Decoded {
-        val layout = layouts.getValue(formatVersion).getValue(grid)
+        val layout = Layout.of(grid, formatVersion)
         var light: Light? = null
         fun color(x: Double, y: Double, dataTile: Boolean = false): Int {
             var r = 0; var g = 0; var b = 0
@@ -162,7 +161,7 @@ internal object ImageReader {
             cells[pos] = layout.dataColors[calibration.indices.minBy { colorDistance(p, calibration[it]) }]
         }
         fun read() = try { ColorCode.decodeCells(grid, cells, formatVersion) } catch (e: CodeException) {
-            throw CodeException(e.message!!, CodeException.Stage.DATA)
+            throw if (e.stage == CodeException.Stage.VERSION) e else CodeException(e.message!!, CodeException.Stage.DATA)
         }
         if (samples == null) return read()
         try { return read() } catch (_: CodeException) { }
