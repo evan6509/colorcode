@@ -2,7 +2,11 @@ package dev.colorcode.core
 
 import java.util.zip.CRC32
 
-class CodeException(message: String) : IllegalArgumentException(message)
+class CodeException internal constructor(message: String, internal val stage: Stage) : IllegalArgumentException(message) {
+    constructor(message: String) : this(message, Stage.SEARCH)
+    /** How far a reading attempt got, so the closest one can explain a failed search. */
+    internal enum class Stage { SEARCH, COLOR, DATA }
+}
 data class Raster(val width: Int, val height: Int, val pixels: IntArray)
 data class Symbol(val grid: Int, val cells: IntArray, val appearanceVersion: Int = 1, val formatVersion: Int = 1)
 data class Decoded(

@@ -34,11 +34,14 @@ internal object ImageReader {
         if (image.width !in 1..4096 || image.height !in 1..4096 ||
             image.width.toLong() * image.height != image.pixels.size.toLong())
             throw CodeException("Invalid raster bounds (maximum 4096 × 4096)")
-        var lastError: CodeException? = null
+        var closest: CodeException? = null
         var interpolate = false
+        var relight = false
         fun attempt(grid: Int, map: (Double, Double) -> Point): Decoded? {
             for (version in 1..3) {
-                try { return sample(image, grid, version, map, interpolate) } catch (e: CodeException) { lastError = e }
+                try { return sample(image, grid, version, map, interpolate, relight) } catch (e: CodeException) {
+                    if (e.stage > (closest?.stage ?: CodeException.Stage.SEARCH)) closest = e
+                }
             }
             return null
         }
@@ -58,17 +61,22 @@ internal object ImageReader {
         }
         // Keep the original detector first. Screen raster/moire can fragment dark
         // finder runs; two fixed filter sizes also use phase-aware sampling.
+        // Passes 3-5 repeat the same geometry, correcting for dim, tinted or uneven light.
         var fallbackLuminance: ByteArray? = null
-        for (pass in 0..2) {
+        val located = mutableListOf<List<Finder>>()
+        for (attempt in 0..5) {
+            val pass = attempt % 3
             interpolate = pass != 0
+            relight = attempt >= 3
             val radius = if (pass == 1) 2 else 1
             if (interpolate && finderScratchBytes(image.width, image.height, radius) > fallbackBudget)
                 throw CodeException("Finder fallback resource limit exceeded")
-            val finders = (if (interpolate) {
+            if (!relight) located += (if (interpolate) {
                 val buffer = fallbackLuminance ?: ByteArray(image.pixels.size).also { fallbackLuminance = it }
                 locate(image, finderImage(image, radius, buffer))
             } else locate(image))
                 .sortedByDescending { it.hits }.take(10)
+            val finders = located[pass]
             // Four corner finders allow a true projective transform, not just an affine estimate.
             for (a in 0 until finders.size - 3) for (b in a + 1 until finders.size - 2)
                 for (c in b + 1 until finders.size - 1) for (d in c + 1 until finders.size) {
@@ -90,11 +98,18 @@ internal object ImageReader {
                     }
                 }
         }
-        throw CodeException("No valid ColorCode found. Keep all four markers visible, sharp and in color. ${lastError?.message ?: "No four-marker geometry."}")
+        val reason = closest
+        throw CodeException(when (reason?.stage) {
+            CodeException.Stage.DATA -> "Found a ColorCode, but too much of it is damaged or blurred to read. Hold steady and move closer. (${reason.message})"
+            CodeException.Stage.COLOR -> "Found a ColorCode, but its colors are unclear. Use brighter, even light. (${reason.message})"
+            else -> "No valid ColorCode found. Keep all four markers visible, sharp and in color."
+        })
     }
 
-    internal fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point, interpolate: Boolean): Decoded {
+    internal fun sample(image: Raster, grid: Int, formatVersion: Int, map: (Double, Double) -> Point, interpolate: Boolean,
+                        relight: Boolean = false): Decoded {
         val layout = layouts.getValue(formatVersion).getValue(grid)
+        var light: Light? = null
         fun color(x: Double, y: Double, dataTile: Boolean = false): Int {
             var r = 0; var g = 0; var b = 0
             for ((dx, dy) in if (dataTile) tileOffsets else offsets) {
@@ -105,8 +120,10 @@ internal object ImageReader {
                 if (pixel ushr 24 < 240) throw CodeException("Transparent symbol pixels are unsupported")
                 r += pixel shr 16 and 255; g += pixel shr 8 and 255; b += pixel and 255
             }
-            return (0xff shl 24) or ((r / 5) shl 16) or ((g / 5) shl 8) or (b / 5)
+            val average = (0xff shl 24) or ((r / 5) shl 16) or ((g / 5) shl 8) or (b / 5)
+            return light?.correct(average, x, y) ?: average
         }
+        if (relight) light = Light(grid) { x, y -> color(x, y) }
         // Black and white tolerate a color cast here, relative to this symbol's own finder.
         val sevenColor = formatVersion == ColorCode.SEVEN_COLOR_VERSION
         if (sevenColor) {
@@ -126,16 +143,17 @@ internal object ImageReader {
             if ((layout.fixed[pos] == 4 && luma > 100) || (layout.fixed[pos] == 5 && luma < 155))
                 throw CodeException("Finder, separator or timing pattern damaged")
         }
+        fun unclear(message: String): Nothing = throw CodeException(message, CodeException.Stage.COLOR)
         val calibration = IntArray(layout.dataColors.size) { c -> color(11.0 + 4 * c, grid - 2.0) }
         for ((i, p) in calibration.withIndex()) if (layout.dataColors[i] !in 4..5) {
             val components = intArrayOf(p shr 16 and 255, p shr 8 and 255, p and 255)
-            if (components.max() - components.min() < 35) throw CodeException("Color information missing")
+            if (components.max() - components.min() < 35) unclear("Color information missing")
         }
         for (a in calibration.indices) for (b in a + 1 until calibration.size) if (colorDistance(calibration[a], calibration[b]) < 2500)
-            throw CodeException("Calibration colors are indistinguishable")
+            unclear("Calibration colors are indistinguishable")
         val palette = SquareRenderer.palette(formatVersion)
         for (i in calibration.indices) if (colorDistance(calibration[i], palette[layout.dataColors[i]]) > 15000)
-            throw CodeException("Unsupported color appearance or excessive color cast")
+            unclear("Unsupported color appearance or excessive color cast")
         val cells = IntArray(grid * grid)
         val samples = if (sevenColor) IntArray(grid * grid) else null
         for (pos in layout.positions) {
@@ -143,13 +161,55 @@ internal object ImageReader {
             samples?.set(pos, p)
             cells[pos] = layout.dataColors[calibration.indices.minBy { colorDistance(p, calibration[it]) }]
         }
-        if (samples == null) return ColorCode.decodeCells(grid, cells, formatVersion)
-        try { return ColorCode.decodeCells(grid, cells, formatVersion) } catch (_: CodeException) { }
+        fun read() = try { ColorCode.decodeCells(grid, cells, formatVersion) } catch (e: CodeException) {
+            throw CodeException(e.message!!, CodeException.Stage.DATA)
+        }
+        if (samples == null) return read()
+        try { return read() } catch (_: CodeException) { }
         // Fine tiles can lose brightness and chroma relative to the solid swatches in a
         // photograph. Try one bounded chroma model, subject to the same frame checks.
         val classifier = TileClassifier(calibration)
         for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
-        return ColorCode.decodeCells(grid, cells, formatVersion)
+        return read()
+    }
+
+    /** Black and white measured at each corner finder, interpolated across the symbol to undo its lighting. */
+    private class Light(private val grid: Int, color: (Double, Double) -> Int) {
+        // Per channel, corners in row-major order: top left, top right, bottom left, bottom right.
+        private val black = Array(3) { DoubleArray(4) }
+        private val white = Array(3) { DoubleArray(4) }
+
+        init {
+            for (corner in 0..3) {
+                val x = if (corner % 2 == 0) 3.5 else grid - 3.5
+                val y = if (corner < 2) 3.5 else grid - 3.5
+                val dark = color(x, y)
+                val ring = listOf(color(x - 2, y - 2), color(x + 2, y - 2), color(x - 2, y + 2), color(x + 2, y + 2))
+                for (c in 0..2) {
+                    black[c][corner] = channel(dark, c).toDouble()
+                    white[c][corner] = ring.sumOf { channel(it, c) } / 4.0
+                    // Lighting dims white. A raised black or no contrast is something else.
+                    if (black[c][corner] > 100 || white[c][corner] - black[c][corner] < 50)
+                        throw CodeException("Finder contrast is too low")
+                }
+            }
+        }
+
+        private fun channel(pixel: Int, c: Int) = pixel ushr (16 - 8 * c) and 255
+
+        fun correct(pixel: Int, x: Double, y: Double): Int {
+            val u = ((x - 3.5) / (grid - 7)).coerceIn(0.0, 1.0)
+            val v = ((y - 3.5) / (grid - 7)).coerceIn(0.0, 1.0)
+            fun at(corners: DoubleArray) = (1 - v) * ((1 - u) * corners[0] + u * corners[1]) +
+                v * ((1 - u) * corners[2] + u * corners[3])
+            var result = 0xff
+            for (c in 0..2) {
+                val low = at(black[c])
+                val value = ((channel(pixel, c) - low) * 255 / (at(white[c]) - low)).roundToInt().coerceIn(0, 255)
+                result = (result shl 8) or value
+            }
+            return result
+        }
     }
 
     private val offsets = arrayOf(0.0 to 0.0, -0.16 to 0.0, 0.16 to 0.0, 0.0 to -0.16, 0.0 to 0.16)
