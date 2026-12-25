@@ -5,12 +5,12 @@ ColorCode is an Android app for creating and reading a custom, QR-like color cod
 ## Features
 
 - Create four-color codes from text or files; choose a grid and see the byte capacity. Seven-color codes are available as an experimental option.
-- Save or share lossless PNGs. Import an image or capture a photo to read a code.
+- Save or share lossless PNGs. Point the camera at a code to read it, capture a photo, or import an image.
 - Verify decoded data with error correction and a checksum, then display text or a hex preview, or export the original bytes.
 - Read four-color format 1, five-color format 2 and seven-color format 3 codes. New codes use format 1 unless you choose seven colors.
 - Keep payloads on-device. Release builds use the internet to check for GitHub updates and download an APK when requested.
 
-The camera uses a capture-and-read flow, not continuous scanning. Camera access requires permission; file access uses Android's document picker.
+The camera screen reads preview frames continuously and closes on the first code that passes error correction and the checksum. Preview frames hold less detail than a photo, so **Capture & read** remains for dense or seven-color codes, and for cameras that cannot supply live frames. Live reading has not been tested on a phone. Camera access requires permission; file access uses Android's document picker.
 
 ## Install and build
 
@@ -36,7 +36,7 @@ scripts/test-packaged-core.sh
 ```
 
 - Core tests include separate-process PNG round trips and maximum-capacity measurements.
-- App host tests cover storage, retained work, share handling, and camera matching; they do not execute Android APIs.
+- App host tests cover storage, retained work, share handling, camera matching, and live frame dropping; they do not execute Android APIs.
 - The SDK build compiles and signs a debug APK at `app/build/sdk-offline/colorcode-debug.apk`, using a disposable key in the ignored build directory.
 - The final script tests the packaged core classes on the JVM; it does not run the Android UI.
 
@@ -45,13 +45,13 @@ The fallback uses cached Kotlin compiler, JUnit, and Hamcrest files. `KOTLIN_LIB
 ## Using the app
 
 - **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and create a code. Save PNG for a permanent copy.
-- **Read:** Import an image or take a photo. A failed camera decode offers **Retry last photo** until you take another photo or start the app fresh.
+- **Read:** Import an image, or open the camera and point it at a code. If it is not read, hold still and tap **Capture & read**. A failed photo offers **Retry last photo** until you take another photo or start the app fresh.
 - **Share:** Each share creates a separate private PNG. Links expire after seven days; a later share removes expired files and revokes their grants.
 - **Updates:** Release builds check GitHub on launch and offer a manual check. Download and installation require user action; Android may ask for installation permission.
 
 On the development branch, fresh launches restore the last successfully created code and grid, or show a sample if none is available. The editor starts with its default input. This preview restoration was added after public release v0.1.0.
 
-Encoding, imports, decoding, and exports retain their work across activity rotation, but not process death. Camera captures use separate retry files, and JPEGs are matched to capture timestamps. A retry filename can be restored from the activity bundle.
+Encoding, imports, decoding, and exports retain their work across activity rotation, but not process death. Live reading stops when the camera screen is paused or closed and never saves frames. Camera captures use separate retry files, and JPEGs are matched to capture timestamps. A retry filename can be restored from the activity bundle.
 
 ## Capacity and format
 
@@ -79,11 +79,13 @@ The correction budgets differ: ColorCode uses 32 parity bytes per block, while t
 
 ## Verification and limits
 
-- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, and JPEG conversion. They also check that codes match the v0.1.0 encoder and that no format is read as another.
+- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, JPEG conversion, and simulated camera preview frames. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).
 - A later Dev build showed the sample on fresh launch and restored custom text through three force-stop relaunches. The previews decoded to the exact bytes. See the [fresh-launch record](evidence/fresh-launch/README.md).
 - An earlier five-color development build was installed and produced a preview. See its [verification record](evidence/magenta/README.md).
 
 The fresh-launch change passed the adapted SDK fallback and JVM tests. Its Gradle tasks did not run in that environment because the installed JDK 25 was incompatible with Gradle 8.13. Earlier Gradle results and other records are in [build evidence](evidence/README.md).
 
-Broader lifecycle, file-picker and sharing flows, camera behavior, and device image processing still need testing. Camera and printer reliability, low-light performance, color-blind accessibility, arbitrary-scene recognition, and QR interoperability are not established. Reed–Solomon protects data and headers, not damaged finder markers. See the [device test steps](docs/DEVICE-TESTS.md).
+Live reading took 5–61 ms per simulated frame on a computer; phone speed was not measured. See the [measurements](evidence/live-scan/README.md).
+
+Broader lifecycle, file-picker and sharing flows, camera behavior including live reading, and device image processing still need testing. Camera and printer reliability, low-light performance, color-blind accessibility, arbitrary-scene recognition, and QR interoperability are not established. Reed–Solomon protects data and headers, not damaged finder markers. See the [device test steps](docs/DEVICE-TESTS.md).
