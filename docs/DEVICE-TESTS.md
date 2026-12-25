@@ -13,6 +13,9 @@ These are pending checks, not recorded passes. No APK was installed during the s
 9. On Make, switch between 4 and 7 colors and check that the byte limits and note change. Create a seven-color code, switch back to 4 colors without creating again, then save and share: both PNGs must still have seven colors. Rotate, and separately force-stop and relaunch: the seven-color preview must return. Import that PNG, and codes made by release v0.1.0, and check the bytes and color count shown.
 10. Photograph seven-color codes from a monitor and from paper, at each grid, beside four-color codes with the same payload and physical size. Record distance, lighting and failures. Include dim light and warm light. Seven colors should not leave experimental status without this.
 11. Photograph four-color codes on a monitor where thin bright lines are visible, and note how long a failed read takes.
+12. Photograph a code with a shadow across it, under a warm lamp and in a dim room. Then import a 12-megapixel photo in which a 129 × 129 code fills about a third of the frame. Record failures and how long failed reads take.
+13. After a failed camera read, confirm **Retry last photo** works, survives rotation, and is unavailable after closing the app and starting it again.
+14. Paste text longer than 4,863 characters. Confirm the app says the end was cut off, the counter shows it over the limit, and Create code refuses it.
 
 Do not interpret the existing synthetic JPEG, blur, projective or color-cast tests as these device/print results.
 

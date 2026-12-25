@@ -45,7 +45,7 @@ The fallback uses cached Kotlin compiler, JUnit, and Hamcrest files. `KOTLIN_LIB
 ## Using the app
 
 - **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and create a code. Save PNG for a permanent copy.
-- **Read:** Import an image or take a photo. A failed camera decode offers **Retry last photo**.
+- **Read:** Import an image or take a photo. A failed camera decode offers **Retry last photo** until you take another photo or start the app fresh.
 - **Share:** Each share creates a separate private PNG. Links expire after seven days; a later share removes expired files and revokes their grants.
 - **Updates:** Release builds check GitHub on launch and offer a manual check. Download and installation require user action; Android may ask for installation permission.
 
@@ -79,7 +79,7 @@ The correction budgets differ: ColorCode uses 32 parity bytes per block, while t
 
 ## Verification and limits
 
-- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, monitor banding, and JPEG conversion. They also check that codes match the v0.1.0 encoder and that no format is read as another.
+- Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, and JPEG conversion. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).
 - A later Dev build showed the sample on fresh launch and restored custom text through three force-stop relaunches. The previews decoded to the exact bytes. See the [fresh-launch record](evidence/fresh-launch/README.md).
 - An earlier five-color development build was installed and produced a preview. See its [verification record](evidence/magenta/README.md).
