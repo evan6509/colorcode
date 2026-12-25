@@ -36,7 +36,7 @@ scripts/test-packaged-core.sh
 ```
 
 - Core tests include separate-process PNG round trips and maximum-capacity measurements.
-- App host tests cover storage, retained work, share handling, and camera matching; they do not execute Android APIs.
+- App host tests cover storage, retained work, share handling, camera matching, and focus timing; they do not execute Android APIs.
 - The SDK build compiles and signs a debug APK at `app/build/sdk-offline/colorcode-debug.apk`, using a disposable key in the ignored build directory.
 - The final script tests the packaged core classes on the JVM; it does not run the Android UI.
 
@@ -45,7 +45,7 @@ The fallback uses cached Kotlin compiler, JUnit, and Hamcrest files. `KOTLIN_LIB
 ## Using the app
 
 - **Make:** Enter text or select a file, choose 4 or 7 colors and a grid, and create a code. Save PNG for a permanent copy.
-- **Read:** Import an image or take a photo. A failed camera decode offers **Retry last photo** until you take another photo or start the app fresh.
+- **Read:** Import an image or take a photo. The camera waits up to three seconds for focus and exposure to settle. A failed camera decode offers **Retry last photo** until you take another photo or start the app fresh.
 - **Share:** Each share creates a separate private PNG. Links expire after seven days; a later share removes expired files and revokes their grants.
 - **Updates:** Release builds check GitHub on launch and offer a manual check. Download and installation require user action; Android may ask for installation permission.
 

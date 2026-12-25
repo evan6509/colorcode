@@ -16,6 +16,14 @@ These are pending checks, not recorded passes. No APK was installed during the s
 12. Photograph a code with a shadow across it, under a warm lamp and in a dim room. Then import a 12-megapixel photo in which a 129 × 129 code fills about a third of the frame. Record failures and how long failed reads take.
 13. After a failed camera read, confirm **Retry last photo** works, survives rotation, and is unavailable after closing the app and starting it again.
 14. Paste text longer than 4,863 characters. Confirm the app says the end was cut off, the counter shows it over the limit, and Create code refuses it.
+15. Check that the camera waits for focus. JVM tests cover only the decision logic, not what a phone reports. Record the phone model for each part:
+    - Point at something far away, move quickly to a code about 15 cm away and tap **Capture & read** at once. The photo should be sharp. Repeat at each grid with a seven-color code, and compare failures with a build from before this change.
+    - Hold still on a code until the preview is sharp, then capture. The photo should be taken almost at once.
+    - Aim at a blank wall, or hold the phone too close to focus. A photo must still be taken within about 3 seconds, not end in "Capture timed out".
+    - Tap capture as soon as the button is enabled, and again just after moving from a bright scene to a dim one. The photo should not be much too bright or dark.
+    - Force a failed or timed-out capture (this needs a Camera2 harness or a debug change), then move to a different distance. The preview should refocus, and the retry should be sharp.
+    - Leave the app while it says "Focusing and capturing…", then return. No photo should arrive from the earlier tap, and a new capture should work.
+    - If available, repeat on a phone whose camera has only `AUTO` focus, and on a fixed-focus camera, which should capture without waiting.
 
 Do not interpret the existing synthetic JPEG, blur, projective or color-cast tests as these device/print results.
 

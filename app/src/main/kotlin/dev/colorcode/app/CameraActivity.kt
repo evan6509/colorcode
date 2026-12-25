@@ -34,6 +34,7 @@ class CameraActivity : Activity() {
     @Volatile private var generation = 0
     private var opening = false
     private val captures = CaptureMatcher<ByteArray>()
+    private val focusGate = FocusGate()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -87,7 +88,7 @@ class CameraActivity : Activity() {
             images?.close(); images = null
             previewSurface?.release(); previewSurface = null
             opening = false
-            captures.pendingRequest?.let { captures.cancel(it) }
+            captures.pendingRequest?.let { captures.cancel(it); focusGate.cancel(it) }
         }
         thread?.quitSafely()
         thread?.join(1000)
@@ -177,7 +178,7 @@ class CameraActivity : Activity() {
                             addTarget(surface); set(CaptureRequest.CONTROL_AF_MODE, afMode)
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                         }.build()
-                        value.setRepeatingRequest(request, null, cameraHandler)
+                        value.setRepeatingRequest(request, focusResults(epoch), cameraHandler)
                         runOnUiThread { if (active && generation == epoch) capture.isEnabled = true }
                     } catch (e: Exception) { fail("Cannot start preview: ${e.message}") }
                 }
@@ -191,49 +192,88 @@ class CameraActivity : Activity() {
         if (!active || camera == null || current == null || target == null || captures.pendingRequest != null) { fail("Camera is not ready.", true); return }
         val sequence = captures.begin()
         val epoch = generation
+        // Fixed-focus cameras have nothing to wait for.
+        if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF) takeStill(sequence, epoch)
+        else try {
+            focusGate.begin(sequence)
+            val focus = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                setTag(sequence)
+                addTarget(previewSurface!!); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            }.build()
+            current.capture(focus, focusResults(epoch), handler)
+            handler?.postDelayed({
+                if (active && generation == epoch && focusGate.timedOut(sequence)) takeStill(sequence, epoch)
+            }, FOCUS_LIMIT_MS)
+        } catch (e: Exception) { abortCapture(sequence, "Focus failed: ${e.message}") }
+        handler?.postDelayed({
+            if (active && generation == epoch) abortCapture(sequence, "Capture timed out. Try again.")
+        }, 10_000)
+    }
+
+    /** Watches preview frames, including the one carrying the focus trigger, for focus to finish. */
+    private fun focusResults(epoch: Int) = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            if (active && generation == epoch) (request.tag as? Long)?.let { focusGate.triggered(it, frameNumber) }
+        }
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (!active || generation != epoch) return
+            val focus = result.get(CaptureResult.CONTROL_AF_STATE)
+            val finished = focus == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || focus == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+            val searching = result.get(CaptureResult.CONTROL_AE_STATE) == CaptureResult.CONTROL_AE_STATE_SEARCHING
+            focusGate.result(result.frameNumber, finished, searching)?.let { takeStill(it, epoch) }
+        }
+    }
+
+    private fun takeStill(sequence: Long, epoch: Int) {
+        val camera = device ?: return; val current = session ?: return; val target = images?.surface ?: return
+        if (!active || generation != epoch || !captures.isPending(sequence)) return
         try {
-            // Trigger AF when supported. Continuous AF has already been running during preview.
-            if (afMode != CaptureRequest.CONTROL_AF_MODE_OFF) {
-                val focus = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                    addTarget(previewSurface!!); set(CaptureRequest.CONTROL_AF_MODE, afMode)
-                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-                }.build()
-                current.capture(focus, null, handler)
-            }
-            handler?.postDelayed({
-                if (!active || generation != epoch || !captures.isPending(sequence) || device !== camera) return@postDelayed
-                try {
-                    @Suppress("DEPRECATION")
-                    val degrees = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-                    val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                        setTag(sequence)
-                        addTarget(target); set(CaptureRequest.CONTROL_AF_MODE, afMode)
-                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                        set(CaptureRequest.JPEG_ORIENTATION, (sensorOrientation + (if (front) degrees else -degrees) + 360) % 360)
-                        set(CaptureRequest.JPEG_QUALITY, 100.toByte())
-                    }.build()
-                    current.capture(request, object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
-                            if (active && generation == epoch && request.tag == sequence)
-                                captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
+            @Suppress("DEPRECATION")
+            val degrees = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                setTag(sequence)
+                addTarget(target); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.JPEG_ORIENTATION, (sensorOrientation + (if (front) degrees else -degrees) + 360) % 360)
+                set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+            }.build()
+            current.capture(request, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
+                }
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
+                            captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
                         }
-                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                            if (active && generation == epoch && request.tag == sequence)
-                                result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
-                                    captures.started(sequence, timestamp)?.let { completeCapture(it, epoch) }
-                                }
-                        }
-                        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                            if (active && generation == epoch && request.tag == sequence && captures.cancel(sequence))
-                                fail("Camera capture failed. Try again.", true)
-                        }
-                    }, handler)
-                } catch (e: Exception) { if (captures.cancel(sequence)) fail("Capture failed: ${e.message}", true) }
-            }, 500)
-            handler?.postDelayed({
-                if (active && generation == epoch && captures.cancel(sequence)) fail("Capture timed out. Try again.", true)
-            }, 10_000)
-        } catch (e: Exception) { if (captures.cancel(sequence)) fail("Focus failed: ${e.message}", true) }
+                }
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    if (active && generation == epoch && request.tag == sequence)
+                        abortCapture(sequence, "Camera capture failed. Try again.")
+                }
+            }, handler)
+        } catch (e: Exception) { abortCapture(sequence, "Capture failed: ${e.message}") }
+    }
+
+    /** Ends a capture the user may retry. A trigger locks focus, so release it or the retry reuses a bad distance. */
+    private fun abortCapture(sequence: Long, text: String) {
+        if (!captures.cancel(sequence)) return
+        focusGate.cancel(sequence)
+        releaseFocus()
+        fail(text, true)
+    }
+
+    private fun releaseFocus() {
+        if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF) return
+        val camera = device ?: return; val current = session ?: return; val surface = previewSurface ?: return
+        try {
+            current.capture(camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(surface); set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            }.build(), null, handler)
+        } catch (_: Exception) { } // The camera is closing; reopening it resets focus.
     }
 
     private fun completeCapture(match: CaptureMatcher.Match<ByteArray>, epoch: Int) {
@@ -246,7 +286,7 @@ class CameraActivity : Activity() {
                     finish()
                 } else file.delete()
             }
-        } catch (e: Exception) { fail("Capture failed: ${e.message}", true) }
+        } catch (e: Exception) { releaseFocus(); fail("Capture failed: ${e.message}", true) }
     }
 
     private fun transformPreview() {
@@ -270,5 +310,10 @@ class CameraActivity : Activity() {
     }
     private fun fail(text: String, retry: Boolean = false) {
         runOnUiThread { if (active) { message.text = text; capture.isEnabled = retry && device != null && session != null } }
+    }
+
+    private companion object {
+        /** Slow lenses can take a second or two; the still must also fit in the overall capture timeout. */
+        const val FOCUS_LIMIT_MS = 3_000L
     }
 }
