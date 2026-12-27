@@ -5,7 +5,7 @@ import java.io.File
 import javax.imageio.ImageIO
 
 fun main(args: Array<String>) {
-    val payload = ByteArray(588) { (it * 73 + 19).toByte() }
+    val payload = ByteArray(if (args.getOrNull(3) == "compressed") 65536 else 588) { (it * 73 + 19).toByte() }
     val file = File(args[1])
     val version = args.getOrNull(2)?.toInt() ?: 1
     when (args[0]) {

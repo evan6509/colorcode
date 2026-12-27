@@ -51,6 +51,13 @@ object ColorCode {
     fun encode(bytes: ByteArray, grid: Int = 57, formatVersion: Int = FORMAT_VERSION,
                appearanceVersion: Int = appearance(formatVersion)): Symbol {
         if (appearanceVersion != appearance(formatVersion)) throw CodeException("Unsupported appearance: $appearanceVersion")
+        return encode(PreparedPayload.prepare(bytes, formatVersion), grid)
+    }
+
+    fun encode(payload: PreparedPayload, grid: Int): Symbol {
+        val bytes = payload.storedBytes
+        val formatVersion = payload.format
+        val appearanceVersion = appearance(formatVersion)
         val layout = Layout.of(grid, formatVersion)
         val cap = capacity(grid, formatVersion)
         if (bytes.size > cap) throw CodeException("${bytes.size} bytes exceeds $grid × $grid capacity of $cap bytes")
@@ -59,6 +66,7 @@ object ColorCode {
         frame[4] = formatVersion.toByte()
         frame[5] = appearanceVersion.toByte()
         frame[6] = grids.indexOf(grid).toByte()
+        if (payload.compressed) frame[7] = 1
         putInt(frame, 8, bytes.size)
         bytes.copyInto(frame, HEADER)
         putInt(frame, 12, checksum(frame, bytes).toInt())
@@ -143,7 +151,8 @@ object ColorCode {
             throw CodeException("Invalid ColorCode signature")
         if (frame[4].toInt() != formatVersion) throw CodeException("Unsupported format version", CodeException.Stage.VERSION)
         if (frame[5].toInt() != appearance(formatVersion)) throw CodeException("Unsupported appearance version", CodeException.Stage.VERSION)
-        if (frame[6].toInt() != grids.indexOf(grid) || frame[7].toInt() != 0)
+        val compressed = formatVersion == SEVEN_COLOR_VERSION && frame[7].toInt() == 1
+        if (frame[6].toInt() != grids.indexOf(grid) || (!compressed && frame[7].toInt() != 0))
             throw CodeException("Invalid grid or reserved flags", CodeException.Stage.VERSION)
         val length = getInt(frame, 8)
         if (length !in 0..capacity(grid, formatVersion)) throw CodeException("Invalid payload length")
@@ -152,7 +161,7 @@ object ColorCode {
             throw CodeException("Payload checksum failed")
         if ((HEADER + length until frame.size).any { frame[it].toInt() != 0 })
             throw CodeException("Invalid frame padding")
-        return Decoded(bytes, corrected, formatVersion, appearance(formatVersion), grid)
+        return Decoded(PreparedPayload.restore(bytes, formatVersion, compressed).bytes, corrected, formatVersion, appearance(formatVersion), grid)
     }
 
     private fun checksum(frame: ByteArray, payload: ByteArray) = CRC32().apply {
