@@ -49,9 +49,7 @@ class MainActivity : Activity() {
     private var retryCapture: String? = null
     private var fileBytes: ByteArray? = null
     private var fileName = "Binary file"
-    private var madeBytes: ByteArray? = null
-    private var madeGrid = 57
-    private var madeFormat = ColorCode.FORMAT_VERSION
+    private var madeCode: LastCodeStore.Code? = null
     private var pngBitmap: Bitmap? = null
     private var decoded: ByteArray? = null
     private var correctedBytes = 0
@@ -146,22 +144,20 @@ class MainActivity : Activity() {
         state?.getByteArray("decoded")?.let {
             showDecoded(Decoded(it, state.getInt("corrected"), state.getInt("decodedFormat", ColorCode.FORMAT_VERSION)))
         }
-        madeBytes = state?.getByteArray("made")
-        madeGrid = state?.getInt("madeGrid") ?: 57
-        madeFormat = state?.getInt("madeFormat", ColorCode.FORMAT_VERSION) ?: ColorCode.FORMAT_VERSION
         retryCapture = state?.getString("retryCapture")
-        madeBytes?.let { bytes ->
-            val grid = madeGrid
-            val format = madeFormat
-            // Preview restoration is silent so it cannot hide a retained decode's result/error.
-            background("", { makeBitmap(bytes, grid, format) }, discard = { it.recycle() }) {
-                // An older restored preview must not replace an encode completed during rotation.
-                if (madeBytes?.contentEquals(bytes) == true && madeGrid == grid && madeFormat == format)
-                    showBitmap(it, bytes, grid, format, announce = false)
+        madeCode = state?.getByteArray("made")?.let { stored ->
+            val format = state.getInt("madeFormat", ColorCode.FORMAT_VERSION)
+            val payload = PreparedPayload.restore(stored, format, state.getBoolean("madeCompressed"))
+            LastCodeStore.Code(payload, state.getInt("madeGrid", 57))
+        }
+        madeCode?.let { code ->
+            background("", { makeBitmap(code) }, discard = { it.recycle() }) {
+                // A retained encode may have completed during preview restoration.
+                if (madeCode === code) showBitmap(it, code, announce = false)
                 else it.recycle()
             }
         }
-        if (madeBytes == null && retained == null) {
+        if (madeCode == null && retained == null) {
             val directory = filesDir
             val store = LastCodeStore(File(directory, "last-code"))
             val sample = DEFAULT_TEXT.toByteArray(Charsets.UTF_8)
@@ -169,11 +165,11 @@ class MainActivity : Activity() {
             val abandonCaptures = state == null
             background("", {
                 if (abandonCaptures) CameraFiles.deleteExcept(directory, null)
-                val code = store.load() ?: LastCodeStore.Code(sample, 57, ColorCode.FORMAT_VERSION)
-                code to makeBitmap(code.bytes, code.grid, code.format)
+                val code = store.load() ?: LastCodeStore.Code(PreparedPayload.prepare(sample, ColorCode.FORMAT_VERSION), 57)
+                code to makeBitmap(code)
             }, discard = { it.second.recycle() }) { (code, bitmap) ->
                 // A retained encode may have completed before this restore was delivered.
-                if (madeBytes == null) showBitmap(bitmap, code.bytes, code.grid, code.format, announce = false)
+                if (madeCode == null) showBitmap(bitmap, code, announce = false)
                 else bitmap.recycle()
             }
         }
@@ -220,8 +216,8 @@ class MainActivity : Activity() {
             hint = "Text to encode"; minLines = 3; maxLines = 5
             gravity = android.view.Gravity.TOP
             setTextColor(ink)
-            // One past the largest capacity, so a cut-off paste is over the limit and cannot be encoded unnoticed.
-            filters = arrayOf(object : android.text.InputFilter.LengthFilter(ColorCode.MAX_SEVEN_COLOR_PAYLOAD + 1) {
+            // One past the input byte limit, so a cut-off paste is over the limit and cannot be encoded unnoticed.
+            filters = arrayOf(object : android.text.InputFilter.LengthFilter(PreparedPayload.MAX_INPUT_BYTES + 1) {
                 override fun filter(source: CharSequence?, start: Int, end: Int, dest: android.text.Spanned?, dstart: Int, dend: Int) =
                     super.filter(source, start, end, dest, dstart, dend)?.also { status.text = "That text is too long for any code, so the end was cut off." }
             })
@@ -263,10 +259,11 @@ class MainActivity : Activity() {
             val format = selectedFormat()
             val store = LastCodeStore(File(filesDir, "last-code"))
             background("Encoding ${bytes.size} bytes…", {
-                val bitmap = makeBitmap(bytes, grid, format)
-                try { store.save(bytes, grid, format); bitmap }
+                val code = LastCodeStore.Code(PreparedPayload.prepare(bytes, format), grid)
+                val bitmap = makeBitmap(code)
+                try { store.save(code); code to bitmap }
                 catch (e: Exception) { bitmap.recycle(); throw e }
-            }, discard = { it.recycle() }) { showBitmap(it, bytes, grid, format) }
+            }, discard = { it.second.recycle() }) { (code, bitmap) -> showBitmap(bitmap, code) }
         }
         details = label("", 15, ink).apply { gravity = android.view.Gravity.CENTER }
         output.addView(details)
@@ -308,17 +305,28 @@ class MainActivity : Activity() {
             ColorCode.grids.map { "$it × $it  •  ${ColorCode.capacity(it, format)} bytes" })
         size.setSelection(index.coerceIn(ColorCode.grids.indices))
         colorNote.text = if (format == ColorCode.SEVEN_COLOR_VERSION)
-            "Adds black, white and magenta. Harder to photograph, and ColorCode 0.1.0 can't read it."
+            "Compresses when smaller. Compressed codes require an updated reader. Use even light for photos."
         else "Blue • teal • red • yellow"
         updateSource()
     }
     private fun updateSource() {
         if (!::counter.isInitialized) return
-        val count = fileBytes?.size ?: text.text.toString().toByteArray(Charsets.UTF_8).size
+        val bytes = fileBytes ?: text.text.toString().toByteArray(Charsets.UTF_8)
         val grid = if (::size.isInitialized) ColorCode.grids[size.selectedItemPosition.coerceAtLeast(0)] else 57
-        val cap = ColorCode.capacity(grid, selectedFormat())
-        counter.text = "$count / $cap bytes" + if (count > cap) " • choose a larger grid or less data" else ""
-        counter.setTextColor(if (count > cap) Color.rgb(170, 45, 45) else muted)
+        val format = selectedFormat()
+        val cap = ColorCode.capacity(grid, format)
+        val tooLarge = bytes.size > PreparedPayload.MAX_INPUT_BYTES
+        val stored = if (tooLarge) bytes.size else PreparedPayload.prepare(bytes, format).storedBytes.size
+        val prefix = if (stored < bytes.size) "${bytes.size} bytes → " else ""
+        val hint = when {
+            tooLarge -> " • input limit is 65,536 bytes"
+            stored <= cap -> ""
+            stored <= ColorCode.capacity(129, format) -> " • choose a larger grid"
+            format == ColorCode.FORMAT_VERSION -> " • try 7 colors or less data"
+            else -> " • use less data"
+        }
+        counter.text = "$prefix$stored / $cap bytes$hint"
+        counter.setTextColor(if (stored > cap) Color.rgb(170, 45, 45) else muted)
         val file = fileBytes != null
         source.text = if (file) fileName else "Text"
         text.visibility = if (file) View.GONE else View.VISIBLE
@@ -347,11 +355,13 @@ class MainActivity : Activity() {
         scroll.scrollTo(0, 0)
     }
 
-    private fun showBitmap(bitmap: Bitmap, bytes: ByteArray, grid: Int, format: Int, announce: Boolean = true) {
-        pngBitmap?.recycle(); pngBitmap = bitmap; madeBytes = bytes; madeGrid = grid; madeFormat = format
+    private fun showBitmap(bitmap: Bitmap, code: LastCodeStore.Code, announce: Boolean = true) {
+        pngBitmap?.recycle(); pngBitmap = bitmap; madeCode = code
+        val (payload, grid) = code
         preview.setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
         savePng.isEnabled = true; sharePng.isEnabled = true
-        details.text = "Last code • ${bytes.size} bytes • $grid × $grid • ${colorCount(format)} colors"
+        val stored = if (payload.compressed) " → ${payload.storedBytes.size} stored" else ""
+        details.text = "Last code • ${payload.bytes.size} bytes$stored • $grid × $grid • ${colorCount(code.format)} colors"
         if (announce) {
             showPage(PREVIEW)
             status.text = ""
@@ -398,7 +408,7 @@ class MainActivity : Activity() {
         val resolver = applicationContext.contentResolver
         when (requestCode) {
             OPEN_BINARY -> background("Opening file…", {
-                resolver.openInputStream(uri)?.use { readLimited(it, ColorCode.MAX_SEVEN_COLOR_PAYLOAD) }
+                resolver.openInputStream(uri)?.use { readLimited(it, PreparedPayload.MAX_INPUT_BYTES) }
                     ?: throw CodeException("Cannot open file")
             }) { fileBytes = it; fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Binary file"; updateSource(); status.text = "File loaded. Choose a grid and create the code." }
             OPEN_IMAGE -> {
@@ -412,11 +422,9 @@ class MainActivity : Activity() {
             }
             SAVE_PNG -> {
                 // Recreate from saved payload state: the file picker may outlive this Activity.
-                val bytes = madeBytes?.copyOf() ?: return
-                val grid = madeGrid
-                val format = madeFormat
+                val code = madeCode ?: return
                 background("Saving PNG…", {
-                    val bitmap = makeBitmap(bytes, grid, format)
+                    val bitmap = makeBitmap(code)
                     try {
                         resolver.openOutputStream(uri, "wt")?.use { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw CodeException("PNG encoding failed") }
                             ?: throw CodeException("Cannot write PNG")
@@ -467,14 +475,12 @@ class MainActivity : Activity() {
         try { startActivityForResult(intent, request) } catch (_: android.content.ActivityNotFoundException) { status.text = "No file picker is available on this device." }
     }
     private fun share() {
-        val bytes = madeBytes?.copyOf() ?: return
-        val grid = madeGrid
-        val format = madeFormat
+        val code = madeCode ?: return
         val app = applicationContext
         background("Preparing PNG…", {
             val store = SharedPngStore(File(app.filesDir, "shared-png"), authority = "${app.packageName}.share")
             store.cleanup { app.revokeUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val bitmap = makeBitmap(bytes, grid, format)
+            val bitmap = makeBitmap(code)
             try {
                 store.create { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw CodeException("PNG encoding failed") }
             } finally { bitmap.recycle() }
@@ -507,7 +513,12 @@ class MainActivity : Activity() {
         out.putInt("size", size.selectedItemPosition); out.putInt("page", page); out.putByteArray("decoded", decoded)
         out.putInt("colors", colors.selectedItemPosition)
         out.putInt("corrected", correctedBytes); out.putInt("decodedFormat", decodedFormat)
-        out.putByteArray("made", madeBytes); out.putInt("madeGrid", madeGrid); out.putInt("madeFormat", madeFormat)
+        madeCode?.let {
+            out.putByteArray("made", it.payload.storedBytes)
+            out.putBoolean("madeCompressed", it.payload.compressed)
+            out.putInt("madeGrid", it.grid)
+            out.putInt("madeFormat", it.format)
+        }
         out.putString("retryCapture", retryCapture)
         super.onSaveInstanceState(out)
     }
@@ -564,8 +575,8 @@ private fun colorCount(format: Int) = when (format) {
     else -> "four"
 }
 
-private fun makeBitmap(bytes: ByteArray, grid: Int, format: Int): Bitmap {
-    val raster = SquareRenderer.render(ColorCode.encode(bytes, grid, format), 8)
+private fun makeBitmap(code: LastCodeStore.Code): Bitmap {
+    val raster = SquareRenderer.render(ColorCode.encode(code.payload, code.grid), 8)
     return Bitmap.createBitmap(raster.pixels, raster.width, raster.height, Bitmap.Config.ARGB_8888)
 }
 

@@ -2,6 +2,7 @@ package dev.colorcode.app
 
 import dev.colorcode.core.ColorCode
 import dev.colorcode.core.SquareRenderer
+import dev.colorcode.core.PreparedPayload
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -20,9 +21,42 @@ class LastCodeStoreTest {
             assertEquals(grid, code.grid)
             assertEquals(format, code.format)
             assertArrayEquals(bytes, code.bytes)
-            val preview = SquareRenderer.render(ColorCode.encode(code.bytes, code.grid, code.format), 8)
+            val preview = SquareRenderer.render(ColorCode.encode(code.payload, code.grid), 8)
             assertArrayEquals(bytes, ColorCode.decode(preview).bytes)
         }
+    }
+
+    @Test fun compressedPreviewPreservesEvenANonDefaultStream() {
+        val original = ByteArray(65536) { it.toByte() }
+        val compressor = java.util.zip.Deflater(1)
+        val stored = try {
+            java.io.ByteArrayOutputStream().also { out ->
+                java.util.zip.DeflaterOutputStream(out, compressor).use { it.write(original) }
+            }.toByteArray()
+        } finally { compressor.end() }
+        val payload = PreparedPayload.restore(stored, 3, true)
+        val store = LastCodeStore(file())
+        store.save(LastCodeStore.Code(payload, 89))
+        val restored = store.load()!!
+        assertArrayEquals(original, restored.bytes)
+        assertArrayEquals(stored, restored.payload.storedBytes)
+        assertArrayEquals(ColorCode.encode(payload, 89).cells, ColorCode.encode(restored.payload, restored.grid).cells)
+        val snapshot = file().readBytes()
+        for ((offset, replacement) in listOf(3 to 0x32, 7 to 1, 11 to 57, 16 to 0)) {
+            file().writeBytes(snapshot.copyOf().apply { this[offset] = replacement.toByte() })
+            assertNull(store.load())
+        }
+    }
+
+    @Test fun legacySevenColorPreviewStaysUncompressed() {
+        val raw = ByteArray(500)
+        val crc = java.util.zip.CRC32().apply { update(raw) }.value
+        file().writeBytes(java.nio.ByteBuffer.allocate(24 + raw.size)
+            .putInt(0x43434C32).putInt(3).putInt(57).putInt(raw.size).put(raw).putLong(crc).array())
+        val code = LastCodeStore(file()).load()!!
+        assertFalse(code.payload.compressed)
+        assertArrayEquals(raw, code.bytes)
+        assertFalse(ColorCode.encode(raw, 57, 3).cells.contentEquals(ColorCode.encode(code.payload, 57).cells))
     }
 
     @Test fun replacementAndEmptyPayloadSurviveNewStoreInstances() {
