@@ -134,7 +134,10 @@ private fun captures(manifest: File, results: Results) {
         val (effect, level, format, grid, payload) = fields
         val expected = if (format == "reject" && grid == "-" && payload == "-") null else {
             val target = Target(format.toInt(), grid.toInt(), directory.resolve(payload).readBytes())
-            require(target.bytes.size <= ColorCode.capacity(target.grid, target.format))
+            // Ground truth is the original payload. A different encoder may use a different zlib level.
+            val capacity = ColorCode.capacity(target.grid, target.format)
+            val limit = if (target.format == ColorCode.SEVEN_COLOR_VERSION) PreparedPayload.MAX_INPUT_BYTES else capacity
+            require(target.bytes.size <= limit)
             target
         }
         val image = requireNotNull(ImageIO.read(directory.resolve(fields.last())))

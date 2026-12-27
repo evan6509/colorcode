@@ -6,6 +6,14 @@ Everything in [format 1](FORMAT.md) applies except the changes below: grids, fin
 
 > Unreleased development builds from October 2026 wrote this encoding as format 2 / appearance 2. Released format 2 is the unrelated [five-color encoding](FORMAT-V2.md), so that number was withdrawn. Images made by those builds are not readable and must be created again.
 
+## Optional lossless compression
+
+Header byte 7 is `00` for raw bytes or `01` for a single zlib-wrapped DEFLATE stream (RFC 1950, no preset dictionary). Reject every other value. Formats 1 and 2 still require zero. Existing raw seven-color frames remain valid. Readers predating this extension reject compressed frames.
+
+Accept at most 65,536 original bytes. Use compression only when the complete stream is strictly shorter than the input. The selected grid must fit the **stored** bytes. Header bytes 8–11 give their count, and the CRC-32 covers header bytes 0–11 and exactly that many stored bytes. Padding and error correction are unchanged.
+
+After correcting errors and validating the header, length, CRC and zero padding, inflate only when flagged. Reject malformed or truncated streams, dictionary requests, trailing bytes (including another stream), output no longer than the stored data, and expansion beyond 65,536 bytes. Return the exact original bytes. Different zlib encoders may produce different valid streams, so retain the stored representation to reproduce a preview.
+
 ## Palette and reservations
 
 IDs 0–5 have the format 1 colors. ID 6 is magenta `#ff00ff`, which differs from format 2's `#cc33cc`. All seven IDs carry data.
@@ -24,7 +32,7 @@ Read the interleaved protected stream most significant bit first in groups of 14
 
 Enumerate data positions row-major. At `(x,y)`, store `(digit + m) mod 7` with `m = (x + 2y + ((xy) mod 3)) mod 7`. Positions left over after the last digit hold digit zero, masked the same way.
 
-| Grid | Data modules | Frame bytes | Protected stream | Filler modules | Payload bytes |
+| Grid | Data modules | Frame bytes | Protected stream | Filler modules | Stored payload bytes |
 |---:|---:|---:|---:|---:|---:|
 | 57 | 2,703 | 817 | 945 | 3 | 801 |
 | 89 | 7,311 | 2,230 | 2,550 | 21 | 2,214 |

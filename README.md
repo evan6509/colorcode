@@ -62,6 +62,8 @@ Encoding, imports, decoding, and exports retain their work across activity rotat
 | 89 × 89 | 1,591 bytes | 1,820 bytes | 2,214 bytes |
 | 129 × 129 | 3,484 bytes | 3,998 bytes | 4,862 bytes |
 
+Seven-color codes automatically use lossless zlib compression when it saves space. The table gives stored capacity. Text and files up to 65,536 original bytes can fit if the stored data fits the selected grid. The maker shows both sizes when compressed, and the reader exports the original bytes. Existing uncompressed seven-color codes remain readable. Compressed codes require an updated reader.
+
 Seven-color codes need a sharper photograph, and release v0.1.0 cannot read them. Their camera and print reliability is untested apart from two monitor photographs. See the [measurements](evidence/seven-color-format-3/README.md).
 
 See [format 1](docs/FORMAT.md) for layout, framing, CRC, masking, interleaving, and Reed–Solomon details. [Format 2](docs/FORMAT-V2.md) describes the five-color palette, packing, and capacities, and [format 3](docs/FORMAT-V3.md) the seven-color one. Unknown versions are rejected. The Kotlin core has no Android, AWT, or third-party runtime dependency.
