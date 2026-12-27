@@ -86,14 +86,22 @@ internal object TestImages {
     }
 
     /** [symbol] at [pitch] pixels per module, turned by [degrees] in the middle of a plain frame, area-sampled as a sensor would. */
-    fun scene(symbol: Symbol, width: Int, height: Int, pitch: Double, degrees: Double): Raster {
-        val source = SquareRenderer.render(symbol)
+    fun scene(symbol: Symbol, width: Int, height: Int, pitch: Double, degrees: Double): Raster =
+        project(SquareRenderer.render(symbol), width, height, pitch, degrees, 1.0)
+
+    /** Project an 8 px/module source onto a trapezoid with right/left edge length ratio [farScale]. */
+    fun project(source: Raster, width: Int, height: Int, pitch: Double, degrees: Double, farScale: Double): Raster {
+        require(farScale > 0 && farScale <= 1)
         val scale = pitch / 8; val c = cos(Math.toRadians(degrees)); val s = sin(Math.toRadians(degrees))
         return Raster(width, height, IntArray(width * height) { i ->
             val sum = IntArray(3)
             for (sub in 0..8) {
                 val dx = i % width + (sub % 3 + 0.5) / 3 - width / 2.0; val dy = i / width + (sub / 3 + 0.5) / 3 - height / 2.0
-                val x = ((c * dx + s * dy) / scale + source.width / 2.0).toInt(); val y = ((c * dy - s * dx) / scale + source.height / 2.0).toInt()
+                // Inverse homography after undoing rotation. Both axes share a projective denominator.
+                val u = (c * dx + s * dy) / scale + source.width / 2.0
+                val denominator = 1 - (1 - farScale) * u / source.width
+                val x = (farScale * u / denominator).toInt()
+                val y = ((c * dy - s * dx) / (scale * denominator) + source.height / 2.0).toInt()
                 val p = if (x in 0 until source.width && y in 0 until source.height) source.pixels[y * source.width + x] else 0xffd8d8d0.toInt()
                 for (k in 0..2) sum[k] += p ushr (16 - 8 * k) and 255
             }
