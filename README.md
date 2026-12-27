@@ -80,6 +80,8 @@ The correction budgets differ: ColorCode uses 32 parity bytes per block, while t
 
 ## Verification and limits
 
+Run `./gradlew :core:benchmarkDecoder` for 432 simulated reads covering blur, JPEG compression, perspective, poor lighting and print-to-camera degradation. See [recovery by severity and instructions for scoring real captures](evidence/decoder-benchmark/README.md).
+
 - Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, JPEG conversion, and simulated camera preview frames. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).
 - A later Dev build showed the sample on fresh launch and restored custom text through three force-stop relaunches. The previews decoded to the exact bytes. See the [fresh-launch record](evidence/fresh-launch/README.md).
