@@ -33,6 +33,10 @@ The original detector could classify a dim white finder ring as black, leaving n
 
 [Lighting regressions](../../core/src/test/kotlin/dev/colorcode/core/LightingTest.kt) exercise still and preview reads, dense seven-color tiles, reused preview memory, damaged markers and inadequate contrast. All 149 core tests passed. A second run of the fixed reader produced a byte-for-byte identical simulation CSV, including correction counts.
 
+## Mac verification
+
+On macOS 27.3.1 (arm64), OpenJDK 25.0.5.1 and Kotlin 2.4.0 targeting JVM 17, direct Kotlin compilation and JUnitCore passed all 149 core tests. Running the benchmark main class with the original and fixed readers reproduced every severity count above. Pairing all 432 rows confirmed 273 retained successes, 57 new successes and 102 remaining misses. Two fixed-reader runs on the Mac produced byte-identical CSVs. This check covered the JVM simulations only. The monitor photos stayed on the Linux machine.
+
 ## Simulation settings
 
 Each level covers formats 1, 2 and 3 on grids 57, 89 and 129, with three full-capacity random payloads per combination. Trials 0, 1 and 2 pair nominal pitches of 4, 5.5 and 7 pixels per module with rotations of −4°, +6° and −2°. The seed is `10000 × format + 10 × grid + trial`. Each trial starts from an eight-pixel-per-module render. The [projection](../../core/src/test/kotlin/dev/colorcode/core/TestImages.kt) averages nine samples per output pixel in a rectangular frame. The control includes this rotation and resampling. Each degradation starts afresh, so severity levels do not accumulate.
