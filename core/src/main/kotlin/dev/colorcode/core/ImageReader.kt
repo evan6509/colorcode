@@ -175,6 +175,9 @@ internal object ImageReader {
             // Fine tiles can lose brightness and chroma relative to the solid swatches.
             val classifier = TileClassifier(calibration)
             for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
+            try { return read() } catch (e: CodeException) {
+                if (e.stage == CodeException.Stage.VERSION || !refineTiles(layout, cells, samples)) throw e
+            }
         } else {
             if (failure.stage == CodeException.Stage.VERSION) throw failure
             // White reflections shift RGB toward white but preserve the direction
@@ -197,8 +200,37 @@ internal object ImageReader {
             }
             if (!changed) throw failure
         }
-        // One alternative classification, subject to exactly the same frame checks.
+        // Each alternative classification must pass exactly the same frame checks.
         return read()
+    }
+
+    // Blur mixes each small tile with its gray border. Measure the resulting
+    // colors from the chroma labels, then make one nearest-centroid assignment.
+    private fun refineTiles(layout: Layout, cells: IntArray, samples: IntArray): Boolean {
+        fun sum(p: Int) = (p ushr 16 and 255) + (p ushr 8 and 255) + (p and 255)
+        val midpoint = layout.positions.sumOf { sum(samples[it]) } / layout.positions.size
+        val count = IntArray(7)
+        val red = IntArray(7); val green = IntArray(7); val blue = IntArray(7)
+        for (pos in layout.positions) {
+            val p = samples[pos]
+            // A blurred black tile can be closer to the white swatch than to black.
+            val id = if (cells[pos] !in 4..5) cells[pos] else if (sum(p) < midpoint) 4 else 5
+            count[id]++
+            red[id] += p ushr 16 and 255
+            green[id] += p ushr 8 and 255
+            blue[id] += p and 255
+        }
+        if (count.any { it < layout.positions.size / 100 }) return false
+        val palette = IntArray(7) { i ->
+            (red[i] / count[i] shl 16) or (green[i] / count[i] shl 8) or (blue[i] / count[i])
+        }
+        var changed = false
+        for (pos in layout.positions) {
+            val id = palette.indices.minBy { colorDistance(samples[pos], palette[it]) }
+            if (cells[pos] != id) changed = true
+            cells[pos] = id
+        }
+        return changed
     }
 
     /** Black and white measured at each corner finder, interpolated across the symbol to undo its lighting. */

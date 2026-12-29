@@ -7,6 +7,28 @@ import java.util.zip.CRC32
 
 /** Procedural, non-sensitive regressions. No pixels or geometry copied from a camera capture. */
 class SevenColorOpticsTest {
+    @Test fun blurredTileCentersCanBeBrighterThanTheSwatchMidpoint() {
+        fun softened(symbol: Symbol): Raster {
+            val image = SquareRenderer.render(symbol)
+            val palette = SquareRenderer.palette(3)
+            // Simulate the gray border contributing 72% of a fine tile sample.
+            // A black data cell now reads 132 while the wide black swatch stays 0.
+            for (pos in Layout.of(57, 3).positions) {
+                val p = palette[symbol.cells[pos]]
+                fun channel(shift: Int) = (72 * 184 + 28 * (p ushr shift and 255)) / 100
+                TestImages.paint(image, pos % 57, pos / 57,
+                    (255 shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0))
+            }
+            return image
+        }
+        val raw = ByteArray(801).also { Random(8701).nextBytes(it) }
+        for (bytes in listOf(raw, TestImages.payload(65536))) {
+            verify(bytes, softened(ColorCode.encode(bytes, 57, 3)))
+        }
+        rejects { ColorCode.decode(softened(TestImages.frame(3, staleCrc = true))) }
+        rejects { ColorCode.decode(softened(TestImages.frame(3, format = 99))) }
+    }
+
     @Test fun smallTilesHaveLessChromaThanSolidCalibrationSwatches() {
         for (grid in ColorCode.grids) for (length in listOf(0, ColorCode.capacity(grid, 3))) {
             val bytes = ByteArray(length) { (it * 83 + 11).toByte() }
