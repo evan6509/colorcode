@@ -373,25 +373,25 @@ internal object ImageReader {
     internal fun locate(image: Raster, luminance: ByteArray? = null): List<Finder> {
         val found = mutableListOf<Finder>()
         val step = scanStep(image)
+        // Only the last five runs ending in black can match a finder. Stream
+        // them instead of boxing every run in a row (especially costly on noise).
+        val run = IntArray(5)
         for (y in 0 until image.height step step) {
-            val starts = mutableListOf<Int>()
-            val lengths = mutableListOf<Int>()
-            val colors = mutableListOf<Boolean>()
+            var count = 0
             var start = 0
             var state = dark(image, y * image.width, luminance)
             for (x in 1..image.width) {
                 val next = x < image.width && dark(image, y * image.width + x, luminance)
-                if (x == image.width || next != state) {
-                    starts.add(start); lengths.add(x - start); colors.add(state)
-                    start = x; state = next
-                }
-            }
-            for (i in 0 until lengths.size - 4) {
-                if (!colors[i]) continue
-                val run = IntArray(5) { lengths[i + it] }
-                if (!ratio(run)) continue
+                if (x < image.width && next == state) continue
+                run[0] = run[1]; run[1] = run[2]; run[2] = run[3]; run[3] = run[4]
+                run[4] = x - start
+                count++
+                start = x
+                val endedBlack = state
+                state = next
+                if (!endedBlack || count < 5 || !ratio(run)) continue
                 val unit = run.sum() / 7.0
-                val centerX = starts[i] + run[0] + run[1] + run[2] / 2.0
+                val centerX = x - run[4] - run[3] - run[2] / 2.0
                 val vertical = vertical(image, centerX.toInt(), y, unit, luminance) ?: continue
                 val centerY = vertical.first
                 val estimate = (unit + vertical.second) / 2
