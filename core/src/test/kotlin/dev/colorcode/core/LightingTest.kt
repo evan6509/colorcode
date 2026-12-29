@@ -86,6 +86,27 @@ class LightingTest {
         }
     }
 
+    @Test fun localWhiteReflectionStillNeedsValidFrameAndColorReferences() {
+        for (version in 1..2) {
+            fun reflected(symbol: Symbol): Raster {
+                val image = SquareRenderer.render(symbol)
+                for (y in 14..35) for (x in 18..42) {
+                    val p = SquareRenderer.palette(version)[symbol.cells[y * 57 + x]]
+                    // Mix four parts white with one part data color.
+                    fun channel(shift: Int) = (4 * 255 + (p ushr shift and 255)) / 5
+                    TestImages.paint(image, x, y, (255 shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0))
+                }
+                return image
+            }
+            val image = reflected(TestImages.frame(version))
+            assertArrayEquals(TestImages.payload(599), ColorCode.decode(image).bytes)
+            for (y in 53..56) for (x in 9..12) TestImages.paint(image, x, y, -1)
+            assertThrows(CodeException::class.java) { ColorCode.decode(image) }
+            assertThrows(CodeException::class.java) { ColorCode.decode(reflected(TestImages.frame(version, staleCrc = true))) }
+            assertThrows(CodeException::class.java) { ColorCode.decode(reflected(TestImages.frame(version, format = 99))) }
+        }
+    }
+
     @Test fun readsDimPhotos() = readsUnder { _, _ -> List(3) { 0.5 } }
     @Test fun readsAcrossAShadow() = readsUnder { x, y -> List(3) { 1 - 0.3 * x - 0.25 * y } }
     @Test fun readsUnderWarmLight() = readsUnder { _, _ -> listOf(1.0, 0.8, 0.5) }

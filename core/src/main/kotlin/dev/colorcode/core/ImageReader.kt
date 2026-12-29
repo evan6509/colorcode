@@ -161,21 +161,43 @@ internal object ImageReader {
         for (i in calibration.indices) if (colorDistance(calibration[i], palette[layout.dataColors[i]]) > 15000)
             unclear("Unsupported color appearance or excessive color cast")
         val cells = IntArray(grid * grid)
-        val samples = if (sevenColor) IntArray(grid * grid) else null
+        val samples = IntArray(grid * grid)
         for (pos in layout.positions) {
             val p = color(pos % grid + 0.5, pos / grid + 0.5, dataTile = sevenColor)
-            samples?.set(pos, p)
+            samples[pos] = p
             cells[pos] = layout.dataColors[calibration.indices.minBy { colorDistance(p, calibration[it]) }]
         }
         fun read() = try { ColorCode.decodeCells(grid, cells, formatVersion) } catch (e: CodeException) {
             throw if (e.stage == CodeException.Stage.VERSION) e else CodeException(e.message!!, CodeException.Stage.DATA)
         }
-        if (samples == null) return read()
-        try { return read() } catch (_: CodeException) { }
-        // Fine tiles can lose brightness and chroma relative to the solid swatches in a
-        // photograph. Try one bounded chroma model, subject to the same frame checks.
-        val classifier = TileClassifier(calibration)
-        for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
+        val failure = try { return read() } catch (e: CodeException) { e }
+        if (sevenColor) {
+            // Fine tiles can lose brightness and chroma relative to the solid swatches.
+            val classifier = TileClassifier(calibration)
+            for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
+        } else {
+            if (failure.stage == CodeException.Stage.VERSION) throw failure
+            // White reflections shift RGB toward white but preserve the direction
+            // of (red - green, blue - green). Neither legacy palette has neutral data.
+            fun red(p: Int) = (p ushr 16 and 255) - (p ushr 8 and 255)
+            fun blue(p: Int) = (p and 255) - (p ushr 8 and 255)
+            val directions = calibration.map { p ->
+                val length = hypot(red(p).toDouble(), blue(p).toDouble())
+                Point(red(p) / length, blue(p) / length)
+            }
+            var changed = false
+            for (pos in layout.positions) {
+                val r = red(samples[pos])
+                val b = blue(samples[pos])
+                if (r == 0 && b == 0) continue
+                val best = directions.indices.maxBy { r * directions[it].x + b * directions[it].y }
+                val value = layout.dataColors[best]
+                if (cells[pos] != value) changed = true
+                cells[pos] = value
+            }
+            if (!changed) throw failure
+        }
+        // One alternative classification, subject to exactly the same frame checks.
         return read()
     }
 
