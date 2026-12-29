@@ -82,7 +82,9 @@ The correction budgets differ: ColorCode uses 32 parity bytes per block, while t
 
 ## Verification and limits
 
-Run `./gradlew :core:benchmarkDecoder` for 432 simulated reads covering blur, JPEG compression, perspective, poor lighting and print-to-camera degradation. See [recovery by severity and instructions for scoring real captures](evidence/decoder-benchmark/README.md).
+Run `./gradlew :core:benchmarkOptics --args=tune` while tuning the decoder. Use `--args=held-out` for a separate set of 576 positives and 216 negatives. The reader recovered 490/576 exact payloads and accepted no negatives in the [held-out JVM simulations](evidence/decoder-benchmark/optical-robustness.md), which include glare, uneven light and simulated printing. The report includes paired accuracy and latency measurements.
+
+The [original 432-case benchmark and separate real-capture workflow](evidence/decoder-benchmark/README.md) remain available through `./gradlew :core:benchmarkDecoder`.
 
 - Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, JPEG conversion, and simulated camera preview frames. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).
