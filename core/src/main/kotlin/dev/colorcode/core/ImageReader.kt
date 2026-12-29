@@ -268,25 +268,40 @@ internal object ImageReader {
 
     private fun locateFiltered(image: Raster, luminance: ByteArray, radius: Int): List<Finder> {
         val normal = locate(image, luminance)
-        if (radius != 1 || normal.size >= 4) return normal
+        if (radius != 1) return normal
 
-        // A dim white ring can fall below 100 before Light gets a chance to measure it.
-        // Retry the 3x3 search at roughly 100/255 of peak brightness. A fixed low cutoff
-        // can split dim seven-color tile borders into hundreds of false finders.
-        // Sample only the active frame, as the preview scratch buffer can be larger.
-        var peak = 0
-        for (y in 0 until image.height step maxOf(1, image.height / 64)) {
-            for (x in 0 until image.width step maxOf(1, image.width / 64)) {
-                peak = maxOf(peak, luminance[y * image.width + x].toInt() and 255)
+        // A finder has a three-module dark center. A few accidental scanline hits
+        // elsewhere shouldn't prevent a retry when one side is in shadow.
+        val step = scanStep(image)
+        if (normal.count { it.hits * step >= 1.5 * it.unit } >= 4) return normal
+
+        // A single global peak can leave the two dim white rings below the cutoff.
+        // Measure local white on a coarse grid, then threshold the active part of
+        // the existing 3x3 buffer in place. All samples still come from original RGB.
+        val blockWidth = (image.width + 7) / 8
+        val blockHeight = (image.height + 7) / 8
+        var changed = false
+        for (top in 0 until image.height step blockHeight) for (left in 0 until image.width step blockWidth) {
+            val bottom = minOf(top + blockHeight, image.height)
+            val right = minOf(left + blockWidth, image.width)
+            var peak = 0
+            for (y in top until bottom step maxOf(1, blockHeight / 16)) {
+                for (x in left until right step maxOf(1, blockWidth / 16))
+                    peak = maxOf(peak, luminance[y * image.width + x].toInt() and 255)
             }
+            val threshold = peak * 2 / 5
+            if (peak < 50 || threshold >= 100) continue
+            changed = true
+            for (y in top until bottom) for (i in y * image.width + left until y * image.width + right)
+                luminance[i] = if ((luminance[i].toInt() and 255) < threshold) 0 else -1
         }
-        // Light needs at least 50 levels of contrast. Skip an unchanged threshold too.
-        val threshold = peak * 2 / 5
-        return if (peak >= 50 && threshold < 100) locate(image, luminance, threshold) else normal
+        if (!changed) return normal
+        val adaptive = locate(image, luminance)
+        return if (adaptive.size < 4) normal else adaptive
     }
 
-    private fun dark(image: Raster, index: Int, luminance: ByteArray?, filteredThreshold: Int): Boolean {
-        if (luminance != null) return (luminance[index].toInt() and 255) < filteredThreshold
+    private fun dark(image: Raster, index: Int, luminance: ByteArray?): Boolean {
+        if (luminance != null) return (luminance[index].toInt() and 255) < 100
         val pixel = image.pixels[index]
         return ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) < 1000
     }
@@ -353,17 +368,19 @@ internal object ImageReader {
         return pixels
     }
 
-    internal fun locate(image: Raster, luminance: ByteArray? = null, filteredThreshold: Int = 100): List<Finder> {
+    private fun scanStep(image: Raster) = maxOf(1, minOf(image.width, image.height) / 900)
+
+    internal fun locate(image: Raster, luminance: ByteArray? = null): List<Finder> {
         val found = mutableListOf<Finder>()
-        val step = maxOf(1, minOf(image.width, image.height) / 900)
+        val step = scanStep(image)
         for (y in 0 until image.height step step) {
             val starts = mutableListOf<Int>()
             val lengths = mutableListOf<Int>()
             val colors = mutableListOf<Boolean>()
             var start = 0
-            var state = dark(image, y * image.width, luminance, filteredThreshold)
+            var state = dark(image, y * image.width, luminance)
             for (x in 1..image.width) {
-                val next = x < image.width && dark(image, y * image.width + x, luminance, filteredThreshold)
+                val next = x < image.width && dark(image, y * image.width + x, luminance)
                 if (x == image.width || next != state) {
                     starts.add(start); lengths.add(x - start); colors.add(state)
                     start = x; state = next
@@ -375,7 +392,7 @@ internal object ImageReader {
                 if (!ratio(run)) continue
                 val unit = run.sum() / 7.0
                 val centerX = starts[i] + run[0] + run[1] + run[2] / 2.0
-                val vertical = vertical(image, centerX.toInt(), y, unit, luminance, filteredThreshold) ?: continue
+                val vertical = vertical(image, centerX.toInt(), y, unit, luminance) ?: continue
                 val centerY = vertical.first
                 val estimate = (unit + vertical.second) / 2
                 val existing = found.firstOrNull { hypot(it.x - centerX, it.y - centerY) < maxOf(it.unit, estimate) * 2 }
@@ -397,9 +414,9 @@ internal object ImageReader {
         if (unit < 1) return false
         return run.indices.all { abs(run[it] - unit * if (it == 2) 3 else 1) <= unit * if (it == 2) 1.1 else 0.65 }
     }
-    private fun vertical(im: Raster, x: Int, y: Int, unit: Double, luminance: ByteArray?, filteredThreshold: Int): Pair<Double, Double>? {
+    private fun vertical(im: Raster, x: Int, y: Int, unit: Double, luminance: ByteArray?): Pair<Double, Double>? {
         if (x !in 0 until im.width) return null
-        fun at(row: Int) = dark(im, row * im.width + x, luminance, filteredThreshold)
+        fun at(row: Int) = dark(im, row * im.width + x, luminance)
         if (!at(y)) return null
         val run = IntArray(5)
         var top = y

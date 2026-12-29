@@ -44,6 +44,24 @@ class LightingTest {
         }
     }
 
+    @Test fun brightSideDoesNotHideFindersInShadow() {
+        for (version in versions) {
+            val bytes = ByteArray(ColorCode.capacity(89, version)).also { java.util.Random(694L + version).nextBytes(it) }
+            val symbol = ColorCode.encode(bytes, 89, version)
+            fun shadow() = lit(TestImages.scene(symbol, 584, 562, 5.0, 4.0)) { x, y ->
+                val gain = (0.18 + 0.82 * x) * (1 - 0.08 * y)
+                listOf(gain, gain, gain * 0.94)
+            }
+            val image = shadow()
+            assertArrayEquals(bytes, ColorCode.decode(image).bytes)
+            val scratch = ByteArray(image.pixels.size + 127) { 42 }
+            assertArrayEquals(bytes, ImageReader.decodeFrame(image, 2, scratch) { false }.bytes)
+            assertTrue((image.pixels.size until scratch.size).all { scratch[it].toInt() == 42 })
+            symbol.cells[0] = 5
+            assertThrows(CodeException::class.java) { ColorCode.decode(shadow()) }
+        }
+    }
+
     @Test fun denseDimTilesDoNotCrowdOutFinders() {
         val bytes = ByteArray(ColorCode.capacity(129, 3)).also { java.util.Random(31291).nextBytes(it) }
         val scene = TestImages.scene(ColorCode.encode(bytes, 129, 3), 893, 874, 5.5, 6.0)
