@@ -11,3 +11,12 @@ tasks.register<JavaExec>("benchmarkDecoder") {
     systemProperty("java.awt.headless", "true")
     maxHeapSize = "512m"
 }
+
+tasks.register<JavaExec>("benchmarkOptics") {
+    group = "verification"
+    description = "Score and time deterministic optical trials. Pass tune or held-out via --args."
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.colorcode.core.OpticalBenchmarkKt")
+    systemProperty("java.awt.headless", "true")
+    maxHeapSize = "512m"
+}

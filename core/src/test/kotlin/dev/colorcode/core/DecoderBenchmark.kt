@@ -10,21 +10,42 @@ import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /** Host-only, paired trials. No hint about the expected symbol is passed to the reader. */
-private data class Target(val format: Int, val grid: Int, val bytes: ByteArray) {
+internal data class Target(val format: Int, val grid: Int, val bytes: ByteArray) {
     fun matches(read: Decoded) = read.formatVersion == format && read.grid == grid &&
         read.appearanceVersion == ColorCode.appearance(format) && read.bytes.contentEquals(bytes)
 }
 
-private class Results {
+internal class Results(private val timed: Boolean = false) {
+    private val timings = mutableListOf<String>()
     private val rows = mutableListOf<String>()
     private val counts = linkedMapOf<String, MutableList<String>>()
 
+    private fun decode(image: Raster) = try {
+        ColorCode.decode(image)
+    } catch (e: CodeException) {
+        if (e.message == "Insufficient memory to decode image") throw e
+        null
+    }
+
     fun score(id: String, effect: String, severity: String, image: Raster, expected: Target?) {
-        val read = try {
-            ColorCode.decode(image)
-        } catch (e: CodeException) {
-            if (e.message == "Insufficient memory to decode image") throw e
-            null
+        val key = "$id,$effect,$severity"
+        val fingerprint = if (timed) "," + inputHash(image, expected) else ""
+        val start = System.nanoTime()
+        val read = decode(image)
+        val first = System.nanoTime() - start
+        if (timed) {
+            fun repeatRead(): Long {
+                val before = System.nanoTime()
+                val again = decode(image)
+                val elapsed = System.nanoTime() - before
+                check(if (read == null) again == null else again != null &&
+                    read.formatVersion == again.formatVersion && read.appearanceVersion == again.appearanceVersion &&
+                    read.grid == again.grid && read.correctedBytes == again.correctedBytes && read.bytes.contentEquals(again.bytes)) {
+                    "Inconsistent reads for $key"
+                }
+                return elapsed
+            }
+            timings.add("$key$fingerprint,$first,${repeatRead()},${repeatRead()}")
         }
         val result = when {
             read == null && expected == null -> "expected-rejection"
@@ -35,7 +56,7 @@ private class Results {
         }
         counts.getOrPut("$effect/$severity") { mutableListOf() }.add(result)
         rows.add(listOf(id, effect, severity, expected?.format, expected?.grid, expected?.bytes?.size,
-            result, read?.correctedBytes).joinToString(",") { it?.toString() ?: "" })
+            result, read?.correctedBytes).joinToString(",") { it?.toString() ?: "" } + fingerprint)
     }
 
     fun report(source: String) {
@@ -43,8 +64,12 @@ private class Results {
         val file = File("build/reports/decoder/$source.csv")
         file.parentFile.mkdirs()
         file.printWriter().use { out ->
-            out.println("case,effect,severity,format,grid,bytes,result,correctedBytes")
+            out.println("case,effect,severity,format,grid,bytes,result,correctedBytes" + if (timed) ",sha256" else "")
             rows.forEach(out::println)
+        }
+        if (timed) File(file.parentFile, "$source-time.csv").printWriter().use { out ->
+            out.println("case,effect,severity,sha256,ns1,ns2,ns3")
+            timings.forEach(out::println)
         }
         println("$source (${rows.size} cases) in $file")
         println("effect/severity  exact/positive  miss  wrong  rejected/negative")
@@ -59,7 +84,7 @@ private class Results {
     }
 }
 
-private fun blur(image: Raster, sigma: Double): Raster {
+internal fun blur(image: Raster, sigma: Double): Raster {
     val radius = ceil(3 * sigma).toInt()
     val weights = DoubleArray(2 * radius + 1) { exp(-0.5 * (it - radius) * (it - radius) / (sigma * sigma)) }
     val sum = weights.sum()
@@ -69,7 +94,7 @@ private fun blur(image: Raster, sigma: Double): Raster {
     return TestImages.raster(filter(1, kernel.size).filter(horizontal, null))
 }
 
-private fun light(image: Raster, gain: Double, noise: Int, seed: Long): Raster {
+internal fun light(image: Raster, gain: Double, noise: Int, seed: Long): Raster {
     val random = Random(seed)
     return image.copy(pixels = IntArray(image.pixels.size) { i ->
         val exposure = gain * (1 - 0.20 * (i % image.width) / image.width - 0.10 * (i / image.width) / image.height)
@@ -82,7 +107,7 @@ private fun light(image: Raster, gain: Double, noise: Int, seed: Long): Raster {
 }
 
 /** Approximate ink spread into neighboring pixels and the smaller color range on paper. */
-private fun printOnPaper(source: Raster, spread: Double): Raster {
+internal fun printOnPaper(source: Raster, spread: Double): Raster {
     val w = source.width
     return source.copy(pixels = IntArray(source.pixels.size) { i ->
         val p = source.pixels[i]
