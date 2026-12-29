@@ -87,13 +87,19 @@ internal object ImageReader {
                     if (stopped()) throw CodeException("Stopped")
                     val group = listOf(finders[a], finders[b], finders[c], finders[d])
                     val cx = group.sumOf { it.x } / 4; val cy = group.sumOf { it.y } / 4
-                    val ordered = group.sortedBy { atan2(it.y - cy, it.x - cx) }.map { Point(it.x, it.y) }
+                    val corners = group.sortedBy { atan2(it.y - cy, it.x - cx) }
+                    val ordered = corners.map { Point(it.x, it.y) }
                     if (!convex(ordered)) continue
+                    val edges = DoubleArray(4) { i -> distance(ordered[i], ordered[(i + 1) % 4]) }
+                    val span = edges.average()
                     for (grid in ColorCode.grids) {
-                        // Finder size gives a useful rejection before expensive sampling.
-                        val span = ordered.indices.sumOf { i -> distance(ordered[i], ordered[(i + 1) % 4]) } / 4
+                        // With strong perspective the far two finders can both be too
+                        // small for the mean pitch. Check against their adjacent sides.
                         val expectedUnit = span / (grid - 7)
-                        if (group.any { it.unit / expectedUnit !in 0.55..1.8 }) continue
+                        if (corners.any { it.unit / expectedUnit !in 0.55..1.8 } && corners.indices.any { i ->
+                            val local = (edges[i] + edges[(i + 3) % 4]) / (2 * (grid - 7))
+                            corners[i].unit / local !in 0.55..1.8
+                        }) continue
                         for (mirror in listOf(false, true)) for (turn in 0..3) {
                             val points = List(4) { ordered[((if (mirror) -it else it) + turn + 8) % 4] }
                             val h = homography(grid, points) ?: continue
