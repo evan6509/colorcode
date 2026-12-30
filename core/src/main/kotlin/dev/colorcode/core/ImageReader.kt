@@ -77,7 +77,8 @@ internal object ImageReader {
                 throw CodeException("Finder fallback resource limit exceeded")
             val finders = located[pass] ?: (if (interpolate) {
                 val buffer = fallbackLuminance ?: ByteArray(image.pixels.size).also { fallbackLuminance = it }
-                locate(image, finderImage(image, radius, buffer))
+                finderImage(image, radius, buffer)
+                locateFiltered(image, buffer, radius)
             } else locate(image))
                 .sortedByDescending { it.hits }.take(10).also { located[pass] = it }
             // Four corner finders allow a true projective transform, not just an affine estimate.
@@ -86,13 +87,19 @@ internal object ImageReader {
                     if (stopped()) throw CodeException("Stopped")
                     val group = listOf(finders[a], finders[b], finders[c], finders[d])
                     val cx = group.sumOf { it.x } / 4; val cy = group.sumOf { it.y } / 4
-                    val ordered = group.sortedBy { atan2(it.y - cy, it.x - cx) }.map { Point(it.x, it.y) }
+                    val corners = group.sortedBy { atan2(it.y - cy, it.x - cx) }
+                    val ordered = corners.map { Point(it.x, it.y) }
                     if (!convex(ordered)) continue
+                    val edges = DoubleArray(4) { i -> distance(ordered[i], ordered[(i + 1) % 4]) }
+                    val span = edges.average()
                     for (grid in ColorCode.grids) {
-                        // Finder size gives a useful rejection before expensive sampling.
-                        val span = ordered.indices.sumOf { i -> distance(ordered[i], ordered[(i + 1) % 4]) } / 4
+                        // With strong perspective the far two finders can both be too
+                        // small for the mean pitch. Check against their adjacent sides.
                         val expectedUnit = span / (grid - 7)
-                        if (group.any { it.unit / expectedUnit !in 0.55..1.8 }) continue
+                        if (corners.any { it.unit / expectedUnit !in 0.55..1.8 } && corners.indices.any { i ->
+                            val local = (edges[i] + edges[(i + 3) % 4]) / (2 * (grid - 7))
+                            corners[i].unit / local !in 0.55..1.8
+                        }) continue
                         for (mirror in listOf(false, true)) for (turn in 0..3) {
                             val points = List(4) { ordered[((if (mirror) -it else it) + turn + 8) % 4] }
                             val h = homography(grid, points) ?: continue
@@ -160,22 +167,76 @@ internal object ImageReader {
         for (i in calibration.indices) if (colorDistance(calibration[i], palette[layout.dataColors[i]]) > 15000)
             unclear("Unsupported color appearance or excessive color cast")
         val cells = IntArray(grid * grid)
-        val samples = if (sevenColor) IntArray(grid * grid) else null
+        val samples = IntArray(grid * grid)
         for (pos in layout.positions) {
             val p = color(pos % grid + 0.5, pos / grid + 0.5, dataTile = sevenColor)
-            samples?.set(pos, p)
+            samples[pos] = p
             cells[pos] = layout.dataColors[calibration.indices.minBy { colorDistance(p, calibration[it]) }]
         }
         fun read() = try { ColorCode.decodeCells(grid, cells, formatVersion) } catch (e: CodeException) {
             throw if (e.stage == CodeException.Stage.VERSION) e else CodeException(e.message!!, CodeException.Stage.DATA)
         }
-        if (samples == null) return read()
-        try { return read() } catch (_: CodeException) { }
-        // Fine tiles can lose brightness and chroma relative to the solid swatches in a
-        // photograph. Try one bounded chroma model, subject to the same frame checks.
-        val classifier = TileClassifier(calibration)
-        for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
+        val failure = try { return read() } catch (e: CodeException) { e }
+        if (sevenColor) {
+            // Fine tiles can lose brightness and chroma relative to the solid swatches.
+            val classifier = TileClassifier(calibration)
+            for (pos in layout.positions) cells[pos] = classifier.nearest(samples[pos])
+            try { return read() } catch (e: CodeException) {
+                if (e.stage == CodeException.Stage.VERSION || !refineTiles(layout, cells, samples)) throw e
+            }
+        } else {
+            if (failure.stage == CodeException.Stage.VERSION) throw failure
+            // White reflections shift RGB toward white but preserve the direction
+            // of (red - green, blue - green). Neither legacy palette has neutral data.
+            fun red(p: Int) = (p ushr 16 and 255) - (p ushr 8 and 255)
+            fun blue(p: Int) = (p and 255) - (p ushr 8 and 255)
+            val directions = calibration.map { p ->
+                val length = hypot(red(p).toDouble(), blue(p).toDouble())
+                Point(red(p) / length, blue(p) / length)
+            }
+            var changed = false
+            for (pos in layout.positions) {
+                val r = red(samples[pos])
+                val b = blue(samples[pos])
+                if (r == 0 && b == 0) continue
+                val best = directions.indices.maxBy { r * directions[it].x + b * directions[it].y }
+                val value = layout.dataColors[best]
+                if (cells[pos] != value) changed = true
+                cells[pos] = value
+            }
+            if (!changed) throw failure
+        }
+        // Each alternative classification must pass exactly the same frame checks.
         return read()
+    }
+
+    // Blur mixes each small tile with its gray border. Measure the resulting
+    // colors from the chroma labels, then make one nearest-centroid assignment.
+    private fun refineTiles(layout: Layout, cells: IntArray, samples: IntArray): Boolean {
+        fun sum(p: Int) = (p ushr 16 and 255) + (p ushr 8 and 255) + (p and 255)
+        val midpoint = layout.positions.sumOf { sum(samples[it]) } / layout.positions.size
+        val count = IntArray(7)
+        val red = IntArray(7); val green = IntArray(7); val blue = IntArray(7)
+        for (pos in layout.positions) {
+            val p = samples[pos]
+            // A blurred black tile can be closer to the white swatch than to black.
+            val id = if (cells[pos] !in 4..5) cells[pos] else if (sum(p) < midpoint) 4 else 5
+            count[id]++
+            red[id] += p ushr 16 and 255
+            green[id] += p ushr 8 and 255
+            blue[id] += p and 255
+        }
+        if (count.any { it < layout.positions.size / 100 }) return false
+        val palette = IntArray(7) { i ->
+            (red[i] / count[i] shl 16) or (green[i] / count[i] shl 8) or (blue[i] / count[i])
+        }
+        var changed = false
+        for (pos in layout.positions) {
+            val id = palette.indices.minBy { colorDistance(samples[pos], palette[it]) }
+            if (cells[pos] != id) changed = true
+            cells[pos] = id
+        }
+        return changed
     }
 
     /** Black and white measured at each corner finder, interpolated across the symbol to undo its lighting. */
@@ -265,8 +326,45 @@ internal object ImageReader {
         }
     }
 
-    private fun black(pixel: Int): Boolean =
-        ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) < 1000
+    private fun locateFiltered(image: Raster, luminance: ByteArray, radius: Int): List<Finder> {
+        val normal = locate(image, luminance)
+        if (radius != 1) return normal
+
+        // A finder has a three-module dark center. A few accidental scanline hits
+        // elsewhere shouldn't prevent a retry when one side is in shadow.
+        val step = scanStep(image)
+        if (normal.count { it.hits * step >= 1.5 * it.unit } >= 4) return normal
+
+        // A single global peak can leave the two dim white rings below the cutoff.
+        // Measure local white on a coarse grid, then threshold the active part of
+        // the existing 3x3 buffer in place. All samples still come from original RGB.
+        val blockWidth = (image.width + 7) / 8
+        val blockHeight = (image.height + 7) / 8
+        var changed = false
+        for (top in 0 until image.height step blockHeight) for (left in 0 until image.width step blockWidth) {
+            val bottom = minOf(top + blockHeight, image.height)
+            val right = minOf(left + blockWidth, image.width)
+            var peak = 0
+            for (y in top until bottom step maxOf(1, blockHeight / 16)) {
+                for (x in left until right step maxOf(1, blockWidth / 16))
+                    peak = maxOf(peak, luminance[y * image.width + x].toInt() and 255)
+            }
+            val threshold = peak * 2 / 5
+            if (peak < 50 || threshold >= 100) continue
+            changed = true
+            for (y in top until bottom) for (i in y * image.width + left until y * image.width + right)
+                luminance[i] = if ((luminance[i].toInt() and 255) < threshold) 0 else -1
+        }
+        if (!changed) return normal
+        val adaptive = locate(image, luminance)
+        return if (adaptive.size < 4) normal else adaptive
+    }
+
+    private fun dark(image: Raster, index: Int, luminance: ByteArray?): Boolean {
+        if (luminance != null) return (luminance[index].toInt() and 255) < 100
+        val pixel = image.pixels[index]
+        return ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) < 1000
+    }
 
     // Pixel centers are at n + 0.5. Interpolate original RGB, never the
     // filtered luminance: filtering would mix neighboring data colors.
@@ -330,29 +428,30 @@ internal object ImageReader {
         return pixels
     }
 
+    private fun scanStep(image: Raster) = maxOf(1, minOf(image.width, image.height) / 900)
+
     internal fun locate(image: Raster, luminance: ByteArray? = null): List<Finder> {
-        fun dark(index: Int) = if (luminance == null) black(image.pixels[index]) else (luminance[index].toInt() and 255) < 100
         val found = mutableListOf<Finder>()
-        val step = maxOf(1, minOf(image.width, image.height) / 900)
+        val step = scanStep(image)
+        // Only the last five runs ending in black can match a finder. Stream
+        // them instead of boxing every run in a row (especially costly on noise).
+        val run = IntArray(5)
         for (y in 0 until image.height step step) {
-            val starts = mutableListOf<Int>()
-            val lengths = mutableListOf<Int>()
-            val colors = mutableListOf<Boolean>()
+            var count = 0
             var start = 0
-            var state = dark(y * image.width)
+            var state = dark(image, y * image.width, luminance)
             for (x in 1..image.width) {
-                val next = x < image.width && dark(y * image.width + x)
-                if (x == image.width || next != state) {
-                    starts.add(start); lengths.add(x - start); colors.add(state)
-                    start = x; state = next
-                }
-            }
-            for (i in 0 until lengths.size - 4) {
-                if (!colors[i]) continue
-                val run = IntArray(5) { lengths[i + it] }
-                if (!ratio(run)) continue
+                val next = x < image.width && dark(image, y * image.width + x, luminance)
+                if (x < image.width && next == state) continue
+                run[0] = run[1]; run[1] = run[2]; run[2] = run[3]; run[3] = run[4]
+                run[4] = x - start
+                count++
+                start = x
+                val endedBlack = state
+                state = next
+                if (!endedBlack || count < 5 || !ratio(run)) continue
                 val unit = run.sum() / 7.0
-                val centerX = starts[i] + run[0] + run[1] + run[2] / 2.0
+                val centerX = x - run[4] - run[3] - run[2] / 2.0
                 val vertical = vertical(image, centerX.toInt(), y, unit, luminance) ?: continue
                 val centerY = vertical.first
                 val estimate = (unit + vertical.second) / 2
@@ -377,8 +476,7 @@ internal object ImageReader {
     }
     private fun vertical(im: Raster, x: Int, y: Int, unit: Double, luminance: ByteArray?): Pair<Double, Double>? {
         if (x !in 0 until im.width) return null
-        fun at(row: Int) = if (luminance == null) black(im.pixels[row * im.width + x])
-            else (luminance[row * im.width + x].toInt() and 255) < 100
+        fun at(row: Int) = dark(im, row * im.width + x, luminance)
         if (!at(y)) return null
         val run = IntArray(5)
         var top = y

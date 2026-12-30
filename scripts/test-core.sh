@@ -36,4 +36,6 @@ printf '%s\n' "$test_cp" > core/build/offline/classpath.txt
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt decode core/build/offline/fresh-v2.png 2
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt encode core/build/offline/fresh-v3.png 3
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt decode core/build/offline/fresh-v3.png 3
+"$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt encode core/build/offline/compressed.png 3 compressed
+"$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.FixtureCliKt decode core/build/offline/compressed.png 3 compressed
 "$JAVA_BIN" -Djava.awt.headless=true -cp "$test_cp" dev.colorcode.core.CapacityCliKt core/build/offline

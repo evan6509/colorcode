@@ -62,6 +62,8 @@ Encoding, imports, decoding, and exports retain their work across activity rotat
 | 89 × 89 | 1,591 bytes | 1,820 bytes | 2,214 bytes |
 | 129 × 129 | 3,484 bytes | 3,998 bytes | 4,862 bytes |
 
+Seven-color codes automatically use lossless zlib compression when it saves space. The table gives stored capacity. Text and files up to 65,536 original bytes can fit if the stored data fits the selected grid. The maker shows both sizes when compressed, and the reader exports the original bytes. Existing uncompressed seven-color codes remain readable. Compressed codes require an updated reader.
+
 Seven-color codes need a sharper photograph, and release v0.1.0 cannot read them. Their camera and print reliability is untested apart from two monitor photographs. See the [measurements](evidence/seven-color-format-3/README.md).
 
 See [format 1](docs/FORMAT.md) for layout, framing, CRC, masking, interleaving, and Reed–Solomon details. [Format 2](docs/FORMAT-V2.md) describes the five-color palette, packing, and capacities, and [format 3](docs/FORMAT-V3.md) the seven-color one. Unknown versions are rejected. The Kotlin core has no Android, AWT, or third-party runtime dependency.
@@ -79,6 +81,10 @@ Each ColorCode payload below was encoded to a PNG, reloaded, and decoded byte-fo
 The correction budgets differ: ColorCode uses 32 parity bytes per block, while these QR-L versions use 18, 30, and 30. Greater digital capacity does not establish equivalent optical robustness. See the [measurement and its limitations](evidence/11-core-final.txt).
 
 ## Verification and limits
+
+Run `./gradlew :core:benchmarkOptics --args=tune` while tuning the decoder. Use `--args=held-out` for a separate set of 576 positives and 216 negatives. The reader recovered 490/576 exact payloads and accepted no negatives in the [held-out JVM simulations](evidence/decoder-benchmark/optical-robustness.md), which include glare, uneven light and simulated printing. The report includes paired accuracy and latency measurements.
+
+The [original 432-case benchmark and separate real-capture workflow](evidence/decoder-benchmark/README.md) remain available through `./gradlew :core:benchmarkDecoder`.
 
 - Automated core tests cover capacity boundaries, binary and text payloads, error correction, malformed data, PNG reloads, transformations, synthetic perspective, blur, color cast, dim and uneven light, monitor banding, JPEG conversion, and simulated camera preview frames. They also check that codes match the v0.1.0 encoder and that no format is read as another.
 - The first public release was installed through the update flow on a Pixel 7; a manual update check reported it was up to date. See the [release record](evidence/first-public-release/README.md).

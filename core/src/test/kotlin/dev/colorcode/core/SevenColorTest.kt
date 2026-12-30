@@ -33,9 +33,41 @@ class SevenColorTest {
                 round(bytes, grid)
                 assertArrayEquals(encode(bytes, grid).cells, encode(bytes, grid).cells)
             }
-            rejects { encode(ByteArray(cap + 1), grid) }
+            rejects { encode(ByteArray(cap + 1).also(random::nextBytes), grid) }
         }
     }
+    @Test fun automaticCompressionAndLegacyRawFrames() {
+        val bytes = ByteArray(65536) { it.toByte() }
+        val prepared = PreparedPayload.prepare(bytes, 3)
+        assertTrue(prepared.compressed)
+        assertTrue(prepared.storedBytes.size <= ColorCode.capacity(57, 3))
+        for (grid in ColorCode.grids) round(bytes, grid)
+        rejects { encode(ByteArray(65537)) }
+        for (version in 1..2) rejects { ColorCode.encode(bytes, 129, version) }
+        val raw = ByteArray(500)
+        val legacy = reframe(raw) {}
+        assertArrayEquals(raw, ColorCode.decode(SquareRenderer.render(legacy)).bytes)
+        assertArrayEquals(legacy.cells, ColorCode.encode(PreparedPayload.restore(raw, 3, false), 57).cells)
+        val flagged = reframe(prepared.storedBytes) { it[7] = 1 }
+        assertArrayEquals(flagged.cells, encode(bytes).cells)
+        assertArrayEquals(bytes, ColorCode.decode(SquareRenderer.render(flagged)).bytes)
+    }
+
+    @Test fun compressedStreamsMustBeCompleteSmallerAndBounded() {
+        fun zip(bytes: ByteArray) = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.DeflaterOutputStream(out).use { it.write(bytes) }
+        }.toByteArray()
+        val valid = zip(ByteArray(500))
+        fun read(symbol: Symbol) = ColorCode.decodeCells(57, symbol.cells, 3)
+        for (bad in listOf(byteArrayOf(), byteArrayOf(1, 2), zip(byteArrayOf(1)), zip(ByteArray(65537)),
+                valid.copyOf(valid.size - 1), valid + 0, valid + valid)) {
+            rejects { read(reframe(bad) { it[7] = 1 }) }
+        }
+        for (flag in listOf(2, 3, 128)) rejects { read(reframe(valid) { it[7] = flag.toByte() }) }
+        rejects { read(reframe(valid, updateCrc = false) { it[7] = 1 }) }
+        assertArrayEquals(valid, read(reframe(valid) {}).bytes)
+    }
+
     @Test fun sevenColorsActuallyCarryEfficientData() {
         for ((grid, cap) in capacities) {
             val bytes = ByteArray(cap).also { Random(grid.toLong()).nextBytes(it) }

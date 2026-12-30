@@ -53,6 +53,11 @@ class ImageReaderTest(private val formatVersion: Int) {
             assertArrayEquals(bytes, ColorCode.decode(warped).bytes)
         }
     }
+    @Test fun steepPerspectiveKeepsSmallFarSideFinders() {
+        val symbol = ColorCode.encode(payload, 129, formatVersion)
+        val image = TestImages.project(SquareRenderer.render(symbol), 1024, 995, 6.0, -5.0, 0.43)
+        assertDecoded(image)
+    }
     @Test fun syntheticJpegAtHighQuality() {
         val im = image()
         val image = BufferedImage(im.width, im.height, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, width, height, im.pixels, 0, width) }
